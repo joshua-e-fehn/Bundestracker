@@ -408,8 +408,17 @@ export const voteSheetInput = {
   title: v.string(),
   date: v.string(),
   /** Published outcome, e.g. `Annahme der Vorlage`. Free text: DIP's
-   * `beschlusstenor` is a string, not an enum (§3.2). */
+   * `beschlusstenor` is a string, not an enum (§3.2). `""` means DIP has not
+   * published one this ballot could be joined to — never a guess from the
+   * tally (special majorities make `yes > no` a wrong rule). The ingest route
+   * never blanks a stored value; see `sheetWriteFields` in convex/votes.ts. */
   result: v.string(),
+  /** The free text DIP prints beside the tally in `abstimm_ergebnis_bemerkung`,
+   * with the tally removed — e.g. `Annahme der Beschlussempfehlung auf
+   * Ablehnung` next to a `result` of `Ablehnung der Vorlage`. `v.optional`
+   * because it was added to a populated table; absent and `null` both mean
+   * "no remark". */
+  resultNote: v.optional(v.union(v.null(), v.string())),
   yesCount: v.number(),
   noCount: v.number(),
   abstainCount: v.number(),

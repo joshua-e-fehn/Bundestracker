@@ -47,6 +47,8 @@ type Sheet = {
   title: string
   date: string
   result: string
+  /** DIP's remark beside the tally (ENG-303). Optional so a fixture without it still renders. */
+  resultNote?: string | null
   yesCount: number
   noCount: number
   abstainCount: number
@@ -187,7 +189,12 @@ export function VoteDetail({
                   abstimmnr: sheet.abstimmnr,
                 })}
               </Link>
-              <VoteOutcomeBadge result={sheet.result} locale={locale} />
+              <VoteOutcomeBadge
+                result={sheet.result}
+                date={sheet.date}
+                note={sheet.resultNote}
+                locale={locale}
+              />
               {/* Full label here, unlike the list's compact mark: this is the page
                 about this one ballot, so there is room for the word and a
                 reader arriving from a search has no column header to read it

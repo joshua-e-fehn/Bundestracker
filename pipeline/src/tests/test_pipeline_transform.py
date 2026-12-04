@@ -1323,3 +1323,137 @@ def test_a_resolved_ballot_carries_its_procedure() -> None:
     )
 
     assert payload["dipVorgangId"] == "333135"
+
+
+# --- ballot outcomes (ENG-303) --------------------------------------------
+
+
+def _with_beschluss(position: Vorgangsposition, **beschluss) -> Vorgangsposition:
+    """`position` with its single `beschlussfassung` entry overridden."""
+    (original,) = position.beschlussfassung
+    return position.model_copy(update={"beschlussfassung": [original.model_copy(update=beschluss)]})
+
+
+def test_a_named_vote_carries_its_published_tenor_through_the_join() -> None:
+    """The outcome rides the same `(sitting, tally)` key as the procedure.
+
+    Before ENG-303 `ballot_vorgang_index` read `beschlusstenor` and threw it
+    away, and the ballot was posted with `result=""` — every WP21 ballot in
+    production rendered "pending", including ones decided months earlier.
+    """
+    index = transform.ballot_outcome_index(named_vote_positions())
+
+    assert index == {
+        (90, 58, 462, 80): transform.BallotOutcome("Ablehnung der Vorlage", None),
+        (90, 519, 43, 0): transform.BallotOutcome("Annahme der Vorlage", None),
+    }
+
+
+def test_a_rejection_keeps_the_adoption_wording_only_as_its_note() -> None:
+    """`Ablehnung der Vorlage` arrives beside `(Annahme der Beschlussempfehlung
+    auf Ablehnung)`: the committee recommended rejection and the chamber
+    adopted the recommendation. The tenor stays the rejection — the remark is
+    a qualifier, stored apart, and never promoted to the outcome."""
+    rejected, _ = named_vote_positions()
+    position = _with_beschluss(
+        rejected,
+        abstimm_ergebnis_bemerkung="58:462:80 (Annahme der Beschlussempfehlung auf Ablehnung)",
+    )
+
+    (outcome,) = transform.ballot_outcome_index([position]).values()
+
+    assert outcome.result == "Ablehnung der Vorlage"
+    assert outcome.note == "Annahme der Beschlussempfehlung auf Ablehnung"
+
+
+@pytest.mark.parametrize(
+    ("bemerkung", "expected"),
+    [
+        ("519:43:0", None),
+        (
+            "539:56:1 (Annahme der Beschlussempfehlung auf Ablehnung)",
+            "Annahme der Beschlussempfehlung auf Ablehnung",
+        ),
+        ("übrige Teile; 297:130:134", "übrige Teile"),
+        (
+            "130:441:0 (Berichtigung s. PlPr 21/49, S. 5825B)",
+            "Berichtigung s. PlPr 21/49, S. 5825B",
+        ),
+        ("1:2:3 Text (mit Klammer)", "Text (mit Klammer)"),
+        (None, None),
+    ],
+)
+def test_the_outcome_note_is_the_bemerkung_without_its_tally(bemerkung, expected) -> None:
+    assert transform._outcome_note(bemerkung) == expected
+
+
+def test_the_tenor_is_stored_verbatim_not_mapped() -> None:
+    """`Zustimmung` (consent to a mandate) and other free-text tenors are kept as
+    DIP spells them: the /votes filter groups on the stored string, and the
+    frontend translates only exact, known tenors."""
+    _, adopted = named_vote_positions()
+    position = _with_beschluss(adopted, beschlusstenor="  Zustimmung\r\n")
+
+    (outcome,) = transform.ballot_outcome_index([position]).values()
+
+    assert outcome.result == "Zustimmung"
+
+
+def test_an_outcome_is_never_inferred_from_the_tally() -> None:
+    """A named vote whose DIP record has no tenor gets no outcome — not
+    "adopted" because yes > no. Special majorities (Kanzlermehrheit, two-thirds)
+    make a plurality of yes votes a rejection."""
+    _, adopted = named_vote_positions()
+    position = _with_beschluss(adopted, beschlusstenor="   ")
+
+    assert transform.ballot_outcome_index([position]) == {}
+    # The procedure link is unaffected — it does not depend on the tenor.
+    assert transform.ballot_vorgang_index([position]) == {(90, 519, 43, 0): "333135"}
+
+
+def test_an_outcome_two_procedures_claim_is_dropped_even_if_the_tenors_agree() -> None:
+    """An outcome is attached only through an unambiguous link. Two procedures
+    sharing a key means the key names no single decision."""
+    first, _ = named_vote_positions()
+    collision = first.model_copy(update={"id": "999999", "vorgang_id": "999999"})
+
+    assert (90, 58, 462, 80) not in transform.ballot_outcome_index([first, collision])
+
+
+def test_two_different_tenors_for_one_key_are_dropped() -> None:
+    first, _ = named_vote_positions()
+    other = _with_beschluss(
+        first.model_copy(update={"id": "999999"}), beschlusstenor="Annahme der Vorlage"
+    )
+
+    assert transform.ballot_outcome_index([first, other]) == {}
+
+
+def test_a_ballot_with_no_outcome_omits_result_so_a_stored_one_survives() -> None:
+    """ENG-303's no-blanking guarantee, at the payload. An incremental sync whose
+    referral window no longer covers a ballot knows nothing about its outcome;
+    sending `""` would erase the outcome an earlier run attached. Convex keeps
+    the stored value when the key is absent (`sheetWriteFields`)."""
+    parsed = parse_sheet(fixture_bytes("votes", "vote_21_90_8_excerpt.xlsx"))
+
+    payload = transform.vote_sheet_payload(
+        parsed, title="Ballot", sheet_date=dt.date(2026, 7, 10), outcome=None
+    )
+
+    assert "result" not in payload
+    assert "resultNote" not in payload
+
+
+def test_a_resolved_ballot_carries_its_outcome_and_note() -> None:
+    parsed = parse_sheet(fixture_bytes("votes", "vote_21_90_8_excerpt.xlsx"))
+
+    payload = transform.vote_sheet_payload(
+        parsed,
+        title="Ballot",
+        sheet_date=dt.date(2026, 7, 10),
+        outcome=transform.BallotOutcome("Annahme der Vorlage", None),
+    )
+
+    assert payload["result"] == "Annahme der Vorlage"
+    # Sent as an explicit null, so a corrected tenor drops the previous remark.
+    assert payload["resultNote"] is None
