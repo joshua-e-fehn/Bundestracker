@@ -3,6 +3,8 @@ import {
   bucketFor,
   computeScore,
   DEFAULT_WEIGHTS,
+  DIP_PERSON_COMPONENTS,
+  dipIdentityGap,
   rescore,
   resolveWeights,
   SCORE_COMPONENTS,
@@ -182,5 +184,50 @@ describe("rescore", () => {
   test("round-trips unchanged under the same weights", () => {
     const original = computeScore({ ...NO_ACTIVITY, speeches: 500, committees: 3 })
     expect(rescore(original.breakdown, DEFAULT_WEIGHTS)).toEqual(original)
+  })
+})
+
+describe("dipIdentityGap", () => {
+  const empty = computeScore(NO_ACTIVITY).breakdown
+
+  test("a linked DIP id never raises the notice, even with nothing attached", () => {
+    // A linked member with no motions has measurably filed none.
+    expect(dipIdentityGap("1013", empty)).toBe(false)
+  })
+
+  test("no id and no DIP record attached is the gap", () => {
+    expect(dipIdentityGap(null, empty)).toBe(true)
+    // A row that predates the column reads the same as an explicit null.
+    expect(dipIdentityGap(undefined, empty)).toBe(true)
+  })
+
+  test("no id but DIP records attached is not a gap", () => {
+    // The closed-period case measured in production: the id was blanked by a
+    // later roster re-post, but the records were attached while it was set.
+    for (const component of DIP_PERSON_COMPONENTS) {
+      const { breakdown } = computeScore({ ...NO_ACTIVITY, [component]: 1 })
+      expect(dipIdentityGap(null, breakdown)).toBe(false)
+    }
+  })
+
+  test("speeches and votes do not count as DIP evidence", () => {
+    // They join on the Stammdaten id and the printed name, so an unlinked
+    // member can have both and still be missing every DIP record.
+    const { breakdown } = computeScore({
+      ...NO_ACTIVITY,
+      speeches: 5000,
+      voteParticipation: 0.9,
+      committees: 2,
+    })
+    expect(dipIdentityGap(null, breakdown)).toBe(true)
+  })
+
+  test("names only DIP-sourced components", () => {
+    for (const component of DIP_PERSON_COMPONENTS) {
+      expect(SCORE_COMPONENTS).toContain(component)
+    }
+    expect(DIP_PERSON_COMPONENTS).not.toContain("speeches")
+    expect(DIP_PERSON_COMPONENTS).not.toContain("voteParticipation")
+    expect(DIP_PERSON_COMPONENTS).not.toContain("committees")
   })
 })

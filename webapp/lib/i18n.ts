@@ -604,6 +604,11 @@ const de = {
   "mp.committeeRole": "Funktion",
   "mp.committeePeriod": "Zeitraum",
   "mp.noCommittees": "Keine Ausschussmitgliedschaften erfasst.",
+  // Nur sichtbar, wenn weder eine DIP-Kennung gespeichert noch ein DIP-Datensatz
+  // zugeordnet ist — siehe `dipIdentityGap` in lib/scoring.ts.
+  "mp.dipIdentityGap":
+    "Für dieses Mandat ist keine DIP-Personenkennung verknüpft. Anträge, Anfragen, Gesetzentwürfe und Berichte können deshalb fehlen — die Werte unten sind möglicherweise unvollständig und keine gemessene Null.",
+  "mp.dipIdentityGapLink": "Wie Daten zugeordnet werden",
   "mp.latestSpeeches": "Neueste Reden",
   "mp.latestMotions": "Neueste Anträge",
   "mp.latestQuestions": "Neueste Anfragen",
@@ -1876,6 +1881,35 @@ const de = {
   "about.coverage.conclusion":
     "Werte verschiedener Wahlperioden sind deshalb nicht vergleichbar: Ein Mandat der 16. Wahlperiode hat null Reden und null Abstimmungen, weil dazu nichts veröffentlicht ist — nicht, weil es geschwiegen und gefehlt hätte.",
 
+  // --- 4a. Zuordnung und Grenzen (nach der zeitlichen Abdeckung) ---
+  //
+  // Wie ein Datensatz einer Person zugeordnet wird, und was geschieht, wenn das
+  // nicht gelingt. Bewusst ohne Zahlen: die Quote ändert sich mit jedem Abgleich,
+  // und eine fest eingetragene Zahl wäre nach dem nächsten falsch.
+  "about.matching.title": "Datenabdeckung und Grenzen",
+  "about.matching.body":
+    "Der Bundestag veröffentlicht dieselbe Person unter mehreren, nicht kompatiblen Kennungen, und die Abstimmungslisten unter gar keiner. Bundestracker führt deshalb eine eigene Kennung je Abgeordnetem und ordnet jede Quelle beim Einlesen darauf zu.",
+  "about.matching.column.data": "Daten",
+  "about.matching.column.how": "Zuordnung",
+  "about.matching.dip.name": "Anträge, Anfragen, Gesetzentwürfe, Berichte",
+  "about.matching.dip.how":
+    "Über die DIP-Personenkennung des Datensatzes. Diese Kennung wird einmal je Wahlperiode über den Namen mit dem Abgeordnetenverzeichnis verknüpft.",
+  "about.matching.speeches.name": "Reden",
+  "about.matching.speeches.how":
+    "Über die Rednerkennung im Plenarprotokoll, die mit der Kennung der Stammdaten übereinstimmt.",
+  "about.matching.votes.name": "Namentliche Abstimmungen",
+  "about.matching.votes.how":
+    "Über den Namen: Die Abstimmungslisten enthalten keine Kennung, nur Name, Vorname, Namenszusatz und Fraktion.",
+  "about.matching.committees.name": "Ausschussmitgliedschaften",
+  "about.matching.committees.how":
+    "Direkt aus dem Abgeordnetenverzeichnis (Stammdaten), das Mitgliedschaften nur für die laufende Wahlperiode führt.",
+  "about.matching.unmatchedTitle": "Was nicht zugeordnet werden kann",
+  "about.matching.unmatched":
+    "Ein Datensatz, der keinem Mandat zugeordnet werden kann, wird niemandem zugerechnet — er erscheint in keinem Profil und in keiner Rangliste und wird nicht geraten. Nicht zugeordnete Namen werden vorgehalten und beim nächsten Abgleich erneut geprüft. Fehlt einem Abgeordneten die DIP-Kennung, können dessen Anträge, Anfragen, Gesetzentwürfe und Berichte fehlen; eine Null bedeutet dann „nicht zugeordnet“, nicht „nichts getan“. Das Profil weist in diesem Fall darauf hin.",
+  "about.matching.boundaries":
+    "Hinzu kommen die zeitlichen Grenzen der Quellen: Reden ab der 18. Wahlperiode (2013), namentliche Abstimmungslisten ab etwa September 2019, Ausschussmitgliedschaften nur für die laufende Wahlperiode und nur aus dem Abgeordnetenverzeichnis.",
+  "about.matching.boundariesLink": "Zur zeitlichen Abdeckung",
+
   // --- 5. Abweichung von der Fraktionslinie ---
   "about.dissent.title": "Abweichung von der Fraktionslinie",
   "about.dissent.body":
@@ -2665,6 +2699,9 @@ const en: Dictionary = {
   "mp.committeeRole": "Role",
   "mp.committeePeriod": "Period",
   "mp.noCommittees": "No committee memberships recorded.",
+  "mp.dipIdentityGap":
+    "No DIP person id is linked to this mandate, so motions, questions, bills and reports may be missing — the figures below may be incomplete rather than a measured zero.",
+  "mp.dipIdentityGapLink": "How records are matched",
   "mp.latestSpeeches": "Latest speeches",
   "mp.latestMotions": "Latest motions",
   "mp.latestQuestions": "Latest written questions",
@@ -3504,6 +3541,31 @@ const en: Dictionary = {
   "about.coverage.roster.why": "The Stammdaten dump holds every mandate since the first Bundestag.",
   "about.coverage.conclusion":
     "Scores from different electoral periods are therefore not comparable: a mandate from the 16th period has no speeches and no ballots because none were published — not because it stayed silent and stayed away.",
+
+  // --- 4a. Matching and limits (after coverage over time) ---
+  "about.matching.title": "Data coverage & limitations",
+  "about.matching.body":
+    "The Bundestag publishes the same person under several incompatible identifiers, and the ballot lists under none at all. Bundestracker therefore keeps its own identifier per member and matches every source onto it at ingest.",
+  "about.matching.column.data": "Data",
+  "about.matching.column.how": "Matched by",
+  "about.matching.dip.name": "Motions, questions, bills, reports",
+  "about.matching.dip.how":
+    "The record's DIP person id. That id is linked to the register of members by name, once per electoral period.",
+  "about.matching.speeches.name": "Speeches",
+  "about.matching.speeches.how":
+    "The speaker id in the plenary protocol, which is the same id the Stammdaten register uses.",
+  "about.matching.votes.name": "Named ballots",
+  "about.matching.votes.how":
+    "Name: the ballot lists carry no identifier, only surname, first name, name particle and parliamentary group.",
+  "about.matching.committees.name": "Committee memberships",
+  "about.matching.committees.how":
+    "Taken directly from the register of members (Stammdaten), which lists memberships for the current electoral period only.",
+  "about.matching.unmatchedTitle": "What cannot be matched",
+  "about.matching.unmatched":
+    "A record that cannot be matched to a mandate is attributed to no one — it appears on no profile and in no ranking, and it is not guessed. Unmatched names are held and checked again on the next sync. Where a member has no linked DIP id, their motions, questions, bills and reports may be missing; a zero then means “not matched”, not “did nothing”. The profile says so when this applies.",
+  "about.matching.boundaries":
+    "On top of that come the sources' time limits: speeches from the 18th electoral period (2013), named-ballot sheets from about September 2019, committee memberships for the current period only and only from the register of members.",
+  "about.matching.boundariesLink": "See coverage over time",
 
   // --- 5. Dissent from the group line ---
   "about.dissent.title": "Dissent from the group line",
