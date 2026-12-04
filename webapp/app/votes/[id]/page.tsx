@@ -3,8 +3,10 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { VoteDetail } from "@/components/vote-detail"
 import { api } from "@/convex/_generated/api"
+import { formatDate } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * One named ballot — `/votes/[id]`.
@@ -68,10 +70,21 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   // The ballot's title is language-agnostic; only the not-found fallback needs
   // a locale. See app/layout.tsx for the cookie → header → German precedence.
   if (!data) return { title: t("common.notFound", locale) }
-  return {
-    title: data.sheet.title,
-    description: [data.sheet.result, data.sheet.date].filter(Boolean).join(" · "),
-  }
+  const { sheet } = data
+  return pageMetadata({
+    path: `/votes/${sheet.id}`,
+    title: sheet.title,
+    // The tally from the sheet itself, not a verdict: `result` is free text and
+    // empty on sheets whose DIP outcome has not been joined yet.
+    description: t("votes.metaDescription", locale, {
+      date: formatDate(sheet.date, locale),
+      sitzungnr: sheet.sitzungnr,
+      yes: sheet.yesCount,
+      no: sheet.noCount,
+      abstain: sheet.abstainCount,
+    }),
+    locale,
+  })
 }
 
 export default async function VoteDetailPage({ params }: Params) {

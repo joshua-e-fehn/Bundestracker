@@ -5,6 +5,7 @@ import { PartyComparison } from "@/components/party-comparison"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/parties` — the Fraktion comparison dashboard, for the Wahlperiode `?wp=`
@@ -22,10 +23,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/parties",
     title: t("parties.title", locale),
     description: t("parties.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function PartiesPage() {

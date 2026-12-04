@@ -5,6 +5,7 @@ import { PageHeading } from "@/components/page-heading"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/inquiry-quorum` — the Untersuchungsausschuss quarter, as arithmetic.
@@ -53,10 +54,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/inquiry-quorum",
     title: t("inquiry.title", locale),
     description: t("inquiry.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function InquiryQuorumPage() {

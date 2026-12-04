@@ -3,6 +3,7 @@ import { notFound } from "next/navigation"
 import { SittingDetail } from "@/components/sitting-detail"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 import { parseSittingParams } from "@/lib/sitting"
 
 /**
@@ -51,7 +52,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const [raw, locale] = await Promise.all([params, resolveServerLocale()])
   const parsed = parseSittingParams(raw.wahlperiode, raw.sittingNumber)
   if (!parsed) return { title: t("common.notFound", locale) }
-  return {
+  return pageMetadata({
+    path: `/sittings/${parsed.wahlperiode}/${parsed.sitzungnr}`,
     title: t("sitting.metaTitle", locale, {
       wahlperiode: parsed.wahlperiode,
       sitzungnr: parsed.sitzungnr,
@@ -60,7 +62,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
       wahlperiode: parsed.wahlperiode,
       sitzungnr: parsed.sitzungnr,
     }),
-  }
+    locale,
+  })
 }
 
 export default async function SittingPage({ params }: Params) {

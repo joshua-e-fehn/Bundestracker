@@ -18,6 +18,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { getToken } from "@/lib/auth-server"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { openGraphBase, siteUrl } from "@/lib/page-metadata"
 import { SIDEBAR_COOKIE, sidebarExpanded } from "@/lib/sidebar-state"
 import { cn } from "@/lib/utils"
 import { AuthProvider } from "@/providers/auth-provider"
@@ -33,16 +34,6 @@ const fontMono = Geist_Mono({
   variable: "--font-mono",
 })
 
-/** Where the site is served from, for resolving social-image and canonical URLs.
- * Without it Next falls back to `localhost` in development and to Vercel's env
- * vars in production — fine there, silently wrong anywhere else. */
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"
-
-/** BCP 47 → Open Graph locale. The two spellings are not interchangeable —
- * OG wants underscores (`de_DE`), hreflang wants hyphens (`de-DE`). Kept
- * beside the metadata builder so the pair moves together. */
-const OG_LOCALE = { de: "de_DE", en: "en_GB" } as const
-
 /**
  * Metadata is negotiated per request rather than pinned to the default locale.
  *
@@ -54,16 +45,22 @@ const OG_LOCALE = { de: "de_DE", en: "en_GB" } as const
  * decision falls to `Accept-Language`; only when both are silent does it fall
  * to German.
  *
- * `alternates.languages` advertises both regardless of the chosen locale,
- * because that is a statement about the *page* rather than about the current
- * reader: one URL serves both, so both point at the same href.
+ * ## ⚠ No canonical, no `og:url` here
+ *
+ * This block is inherited by every route that does not override a key, and it
+ * used to set `alternates.canonical: "/"` and `openGraph.url: "/"` — so every
+ * page on the site declared itself a duplicate of the home page (ENG-313).
+ * Those are per-route facts; each page states them through `pageMetadata`
+ * (lib/page-metadata.ts), and the layout carries only what is true site-wide.
+ * A route without its own metadata (a not-found page) gets no canonical at
+ * all, which is correct: it has no address worth consolidating onto.
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
   const appName = t("app.name", locale)
   const description = t("app.description", locale)
   return {
-    metadataBase: new URL(siteUrl),
+    metadataBase: new URL(siteUrl()),
     title: {
       default: appName,
       template: `${appName} — %s`,
@@ -79,24 +76,8 @@ export async function generateMetadata(): Promise<Metadata> {
       "German parliament",
     ],
     authors: [{ name: "Joshua Fehn" }],
-    alternates: {
-      canonical: "/",
-      languages: { "de-DE": "/", "en-GB": "/" },
-    },
-    openGraph: {
-      type: "website",
-      siteName: appName,
-      title: appName,
-      description,
-      locale: OG_LOCALE[locale],
-      alternateLocale: locale === "de" ? [OG_LOCALE.en] : [OG_LOCALE.de],
-      url: "/",
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: appName,
-      description,
-    },
+    openGraph: { ...openGraphBase(locale), title: appName, description },
+    twitter: { card: "summary_large_image", title: appName, description },
     robots: { index: true, follow: true },
   }
 }

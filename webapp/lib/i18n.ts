@@ -224,6 +224,11 @@ const de = {
   "common.reset": "Zurücksetzen",
   "common.filters": "Filter",
 
+  // Per-route <head> description (ENG-313) — what a search result and a share
+  // card show under the MP's name. Only facts from the roster row.
+  "mp.metaDescription":
+    "{name} ({party}) im Deutschen Bundestag, {wahlperiode}. Wahlperiode — {constituency}. Reden, Anträge, Abstimmungen und Ausschussarbeit aus amtlichen Daten.",
+  "mp.metaListSeat": "über die Landesliste gewählt",
   "mp.motions": "Anträge",
   "mp.speeches": "Reden",
   "mp.votes": "Abstimmungen",
@@ -928,6 +933,10 @@ const de = {
 
   // --- voting explorer (list, detail, per-MP table) ---
   "votes.title": "Namentliche Abstimmungen",
+  // Per-ballot <head> description (ENG-313): the published tally, never a
+  // verdict — `result` is free text and empty until the DIP join lands.
+  "votes.metaDescription":
+    "Namentliche Abstimmung vom {date} (Sitzung {sitzungnr}): {yes} Ja, {no} Nein, {abstain} Enthaltungen — mit dem Stimmverhalten jedes Mandats.",
   "votes.subtitle":
     "Jede namentliche Abstimmung des Bundestages — mit dem Stimmverhalten jedes einzelnen Mandats.",
   // The caveat that governs every figure on both pages. Namentliche
@@ -2511,6 +2520,9 @@ const en: Dictionary = {
   "common.reset": "Reset",
   "common.filters": "Filters",
 
+  "mp.metaDescription":
+    "{name} ({party}) in the German Bundestag, electoral period {wahlperiode} — {constituency}. Speeches, motions, votes and committee work from official records.",
+  "mp.metaListSeat": "elected via the state list",
   "mp.motions": "Motions",
   "mp.speeches": "Speeches",
   "mp.votes": "Votes",
@@ -2971,6 +2983,8 @@ const en: Dictionary = {
   // vote": the Bundestag's own English materials use the former, and the
   // latter suggests names being read aloud, which is not what happens.
   "votes.title": "Recorded votes",
+  "votes.metaDescription":
+    "Recorded vote of {date} (sitting {sitzungnr}): {yes} yes, {no} no, {abstain} abstentions — with how each member voted.",
   "votes.subtitle":
     "Every recorded vote in the Bundestag — including how each individual member voted.",
   "votes.namedOnlyNotice":

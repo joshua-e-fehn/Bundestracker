@@ -3,6 +3,7 @@ import { OwnResourcesVotes } from "@/components/own-resources-votes"
 import { PageHeading } from "@/components/page-heading"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/votes/own-resources` — ballots in which the Bundestag decided on its own
@@ -38,10 +39,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/votes/own-resources",
     title: t("votes.ownResources.title", locale),
     description: t("votes.ownResources.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function OwnResourcesVotesPage() {

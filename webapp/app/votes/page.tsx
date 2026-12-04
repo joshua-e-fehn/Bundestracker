@@ -5,6 +5,7 @@ import { PeriodScope } from "@/components/period-scope"
 import { VoteList } from "@/components/vote-list"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/votes` — every named ballot in the Wahlperiode `?wp=` names.
@@ -32,10 +33,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/votes",
     title: t("votes.title", locale),
     description: t("votes.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function VotesPage() {

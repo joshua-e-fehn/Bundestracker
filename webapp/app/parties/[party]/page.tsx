@@ -6,6 +6,7 @@ import { PartyMembers } from "@/components/party-members"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 import { isPartyKey, partyByKey } from "@/lib/parties"
 
 /**
@@ -62,10 +63,12 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   }
   // Locale-aware via `resolveServerLocale` — see app/layout.tsx for the cookie
   // → header → German precedence.
-  return {
+  return pageMetadata({
+    path: `/parties/${party}`,
     title: t("parties.members.title", locale, { party: partyByKey(party).label }),
     description: t("parties.members.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default async function PartyPage({ params }: Params) {
