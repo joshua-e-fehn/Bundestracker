@@ -77,9 +77,24 @@ Each affected member's profile is missing every vote since they joined.
   `no-mandate`, and the Stammdaten id it will resolve to is kept in
   `candidates`. `clear_resolved` therefore keeps it until the dump records
   the mandate.
-- When the roster stage clears any `vote-sheet` quarantine entry, the votes
-  stage re-walks every ballot of the period once rather than stopping at the
-  first stored one. That is the only way the dropped rows reach Convex.
+- When the roster stage clears any `vote-sheet` quarantine entry, **or reads
+  a Stammdaten `<VERSION>` different from the stored one**, it records a
+  re-walk as owed in the pipeline state (`SyncState.vote_rewalk_periods`).
+  The votes stage then walks every ballot of the period rather than stopping
+  at the first stored one. That is the only way the dropped rows reach Convex.
+  The new-dump trigger matters because Breilmann's and Zschau's existing gaps
+  came from stale resolves that were never quarantined, so no quarantine
+  entry would ever recover to signal them.
+- The debt is persisted, not a run-local flag, and is cleared only after a
+  walk reaches the end of the listing with no failed sheet download. The
+  state is saved whatever the votes stage did, so a flag would have been
+  spent by a votes stage that failed (a WAF block on the listing), a run
+  killed by the timeout, or `backfill-vote-vorgang`, which loads the roster
+  but never walks ballots.
+- Cost of a re-walk: it also disables the stored-URL skip, so every WP21
+  ballot (~96 XLSX sheets, one at a time) is downloaded again. That fits well
+  inside the sync's 6h timeout and happens only when the dump changes or a
+  name recovers.
 - The votes stage now reports the rows it did not post, giving the count and
   each member's name and reason (`… vote rows resolve to no WP21 mandate and
   were quarantined, not posted`).
@@ -94,6 +109,12 @@ The six members cannot be attributed until the Bundestag publishes a newer
 `MdB-Stammdaten.zip`. The roster is deliberately built from that file alone
 (§6.1), and the vote mutations refuse a member who is not on it. Once a newer
 dump appears, the next daily `pipeline sync` clears the quarantine and
-re-walks the period automatically. No manual backfill is needed. To check
+re-walks the period automatically, retrying on later syncs until one walk
+completes. No manual backfill is needed in the normal case. To check
 whether it has happened, run `python -m bundestrack.cli status` (quarantine
 count) or compare `<VERSION>` against `1777449783`.
+
+Manual fallback, if the rows still do not appear after a newer dump has been
+read: `python -m bundestrack.cli backfill --wp 21` walks every ballot of the
+period without any early stop (and every other stream too, so it takes
+hours).

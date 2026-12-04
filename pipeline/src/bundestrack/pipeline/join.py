@@ -154,10 +154,12 @@ class Quarantine(BaseModel):
         this period's roster* (`resolve_printed_name`), so a `no-mandate` entry
         stays until the dump records the mandate. The rows behind a recovered
         `vote-sheet` entry sit in ballots already ingested, which an
-        incremental sync would never revisit — `Pipeline.load_votes` re-walks
-        the period when this returns any (ENG-309). Returning the cleared entries rather
-        than only removing them lets the caller log what the fresher dump
-        fixed, which is the evidence that quarantining was worth doing.
+        incremental sync would never revisit — so when this returns any, the
+        caller records `SyncState.owe_vote_rewalk` *before* the state is saved,
+        and `Pipeline.load_votes` re-walks the period until one walk completes
+        (ENG-309). Returning the cleared entries rather than only removing
+        them lets the caller log what the fresher dump fixed, which is the
+        evidence that quarantining was worth doing.
         """
         resolved: list[QuarantinedName] = []
         remaining: list[QuarantinedName] = []

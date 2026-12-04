@@ -16,6 +16,8 @@ from __future__ import annotations
 import datetime as dt
 from datetime import datetime
 
+import pytest
+
 from bundestrack.api.base import BundestagAPIError
 from bundestrack.api.stammdaten import StammdatenClient
 from bundestrack.config import Settings
@@ -2995,3 +2997,93 @@ def test_a_recovered_vote_name_also_walks_past_stored_workbook_urls(tmp_path) ->
     assert votes.fetched == [link.title]
     (posted,) = pipeline.loader.posted("vote-records")
     assert any(r["mpInternalId"] == "bt-11003639" for r in posted["records"])
+
+
+def _owed_rewalk_state() -> SyncState:
+    state = SyncState()
+    state.record_ballot(21, "21/90/8")
+    state.quarantine.add(
+        QuarantinedName(
+            source="vote-sheet", nachname="Stetten", vorname="Christian", wahlperiode=21
+        )
+    )
+    return state
+
+
+class FailingVoteListing(StubVotes):
+    """The listing behind a WAF challenge: the walk dies before any sheet."""
+
+    def iter_vote_links(self, **kwargs):
+        raise BundestagAPIError("stub: 303 challenge")
+
+
+def test_a_rewalk_survives_a_votes_stage_that_fails_before_walking(tmp_path) -> None:
+    """The roster stage removes the recovered entry from the quarantine, and the
+    state is saved whatever the votes stage did. A run-local flag therefore
+    spent the recovery on a failed walk: the next sync had nothing to recover,
+    stayed incremental, and the dropped rows were never posted (ENG-309)."""
+    path = tmp_path / "state.json"
+    pipeline, _ = build(votes=FailingVoteListing(), state=_owed_rewalk_state(), tmp_path=tmp_path)
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+    assert len(pipeline.state.quarantine.for_source("vote-sheet")) == 0
+
+    with pytest.raises(BundestagAPIError):
+        pipeline.load_votes(report, incremental=True)
+    save_state(path, pipeline.state)
+
+    reloaded = load_state(path)
+    assert reloaded.vote_rewalk_owed(21)
+    votes = RealVoteSheetStub([_real_wp21_sheet_link(), _real_wp21_sheet_link()])
+    retry, loader = build(votes=votes, state=reloaded, tmp_path=tmp_path)
+    retry_report = RunReport(21, "sync")
+    retry.load_roster(retry_report)
+    retry.load_votes(retry_report, incremental=True)
+
+    assert len(votes.fetched) == 2, "the next run must still walk past the stored ballot"
+    posted = loader.posted("vote-records")
+    assert posted and any(r["mpInternalId"] == "bt-11003639" for r in posted[0]["records"])
+    assert not retry.state.vote_rewalk_owed(21), "a completed walk settles the debt"
+
+
+def test_a_rewalk_survives_a_command_that_never_runs_the_votes_stage(tmp_path) -> None:
+    """`backfill-vote-vorgang` loads the roster and saves the state without
+    walking any ballot. It must not use up the recovery."""
+    path = tmp_path / "state.json"
+    pipeline, _ = build(state=_owed_rewalk_state(), tmp_path=tmp_path)
+    pipeline.load_roster(RunReport(21, "backfill-vote-vorgang"))
+    save_state(path, pipeline.state)
+
+    assert load_state(path).vote_rewalk_owed(21)
+
+
+def test_a_rewalk_with_a_failed_sheet_download_stays_owed(tmp_path) -> None:
+    """The sheet that failed may be the one holding the recovered rows."""
+    pipeline, _ = build(
+        votes=StubVotes([_real_wp21_sheet_link()]), state=_owed_rewalk_state(), tmp_path=tmp_path
+    )
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert pipeline.state.vote_rewalk_owed(21)
+    (stage,) = [s for s in report.stages if s.name == "votes"]
+    assert any("the re-walk stays owed" in note for note in stage.notes)
+
+
+def test_a_new_stammdaten_dump_owes_a_rewalk(tmp_path) -> None:
+    """Rows resolved stale before ENG-309 were dropped by Convex without ever
+    being quarantined, so no entry recovers to trigger the re-walk. A new dump
+    is the event that can fix them, so it triggers one by itself."""
+    pipeline, _ = build(state=SyncState(stammdaten_version="1700000000"), tmp_path=tmp_path)
+    pipeline.load_roster(RunReport(21, "sync"))
+    assert pipeline.state.vote_rewalk_owed(21)
+
+    unchanged, _ = build(state=SyncState(stammdaten_version="1777449783"), tmp_path=tmp_path)
+    unchanged.load_roster(RunReport(21, "sync"))
+    assert not unchanged.state.vote_rewalk_owed(21)
+
+    first_run, _ = build(state=SyncState(), tmp_path=tmp_path)
+    first_run.load_roster(RunReport(21, "sync"))
+    assert not first_run.state.vote_rewalk_owed(21), "a fresh host walks everything anyway"

@@ -252,11 +252,6 @@ class Pipeline:
         #: are downloaded two stages later. See `transform.ballot_vorgang_index`
         #: for why the key is a tally — the two sources share no id at all.
         self._ballot_vorgaenge: dict[transform.BallotKey, str] = {}
-        #: Set by the roster stage when a quarantined vote-sheet name now
-        #: resolves. The rows behind it are in ballots already stored, which the
-        #: incremental vote walk stops at, so this tells it to walk the whole
-        #: period once instead (ENG-309).
-        self._rewalk_ballots = False
         #: Ballot keys claimed by two different procedures across *any two*
         #: batches of the referral stream. Scoped per run rather than per batch,
         #: because `ballot_vorgang_index` sees only the batch it is called with
@@ -316,6 +311,16 @@ class Pipeline:
             stage.notes.append(
                 f"Stammdaten version {self.state.stammdaten_version or '(none)'} → {dump.version}"
             )
+            if self.state.stammdaten_version is not None:
+                # A new dump can add a WP mandate for a member whose earlier
+                # vote rows were resolved stale and silently dropped by Convex
+                # before ENG-309 — rows that were never quarantined, so no
+                # quarantine entry recovers to say so. A new dump is rare
+                # (months apart), and a re-walk is ~one sheet per ballot.
+                self.state.owe_vote_rewalk(self.wahlperiode)
+                stage.notes.append(
+                    "New Stammdaten — the votes stage re-walks every ballot of the period"
+                )
         self.state.stammdaten_version = dump.version
 
         resolver = MPResolver(dump, self.wahlperiode, quarantine=self.state.quarantine)
@@ -330,7 +335,9 @@ class Pipeline:
                 f"{len(recovered)} previously unresolved names now match the roster (§7.3)"
             )
         if any(entry.source == "vote-sheet" for entry in recovered):
-            self._rewalk_ballots = True
+            # Recorded in the state, which is saved before the entry's removal
+            # can be: the votes stage may fail, be killed, or not run at all.
+            self.state.owe_vote_rewalk(self.wahlperiode)
             stage.notes.append(
                 "A recovered name was quarantined from a vote sheet — the votes stage "
                 "re-walks every ballot of the period to post the rows it dropped"
@@ -1001,14 +1008,18 @@ class Pipeline:
         """
         stage = report.stage("votes")
         resolver = self._require_resolver()
-        if incremental and self._rewalk_ballots:
-            # A quarantined vote-sheet name resolves now (see `load_roster`).
-            # Its rows are in ballots already stored, which both early stops
-            # below — known URL, known key — would never reach (ENG-309).
+        rewalk = self.state.vote_rewalk_owed(self.wahlperiode)
+        if incremental and rewalk:
+            # A quarantined vote-sheet name resolves now, or the dump changed
+            # (see `load_roster`). Its rows are in ballots already stored, which
+            # both early stops below — known URL, known key — would never reach
+            # (ENG-309). The cost is a download of every sheet in the period.
             stage.notes.append(
-                "A quarantined name now resolves — walking every ballot of the period"
+                "A re-walk is owed (recovered name or new Stammdaten) — walking every "
+                "ballot of the period"
             )
             incremental = False
+        fetch_failures = 0
         sheets = BatchResult("ballots")
         records = BatchResult("vote records")
         events = BatchResult("feed events")
@@ -1061,6 +1072,7 @@ class Pipeline:
                 sheet = self.votes.fetch_sheet(link)
             except BundestagAPIError as error:
                 stage.notes.append(f"{link.title}: {error}")
+                fetch_failures += 1
                 continue
             if sheet.wahlperiode != self.wahlperiode:
                 continue
@@ -1085,6 +1097,17 @@ class Pipeline:
             seen_keys.add(key)
             self.state.record_ballot(self.wahlperiode, key)
 
+        if rewalk and not incremental:
+            # Reached only when the walk ran to the end of the listing: a
+            # non-incremental walk has no early stop, and an exception leaves
+            # the marker for the next run. A sheet that failed to download may
+            # be the one holding the recovered rows, so that keeps it too.
+            if fetch_failures:
+                stage.notes.append(
+                    f"{fetch_failures} sheet(s) failed to download — the re-walk stays owed"
+                )
+            else:
+                self.state.settle_vote_rewalk(self.wahlperiode)
         stage.result = records
         stage.notes.append(str(sheets))
         stage.notes.append(str(events))
