@@ -25,12 +25,11 @@ import { pageMetadata } from "@/lib/page-metadata"
  * ## The segment name is checked, not lucky
  *
  * This sits beside `/votes/[id]`. Next resolves the static segment first, so
- * the route is reached — but `looksLikeId` in that page (a 16–64 character
- * id-shaped string) is the guard that stops a stray sibling reaching
- * `fetchQuery` with a bogus id and producing a 500. `own-resources` is 13
- * characters and fails that shape check, so it 404s cleanly even if the routing
- * order ever changed. A longer slug would not; that is a real constraint on
- * renaming this directory rather than a coincidence worth relying on silently.
+ * the route is reached — and if the routing order ever changed, `/votes/[id]`
+ * would still 404 it rather than error: `own-resources` is 13 characters and
+ * fails that page's `looksLikeId` shape check, and even a slug that passed it
+ * would come back null from `getVoteSheetById`, which resolves its argument
+ * with `normalizeId` rather than throwing on a non-id (ENG-314).
  *
  * `/votes` already prefix-matches this path in `isPublicPath`, so no new entry
  * in lib/auth-routes.ts is needed — that only applies to top-level routes.

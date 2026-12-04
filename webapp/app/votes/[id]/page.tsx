@@ -3,7 +3,6 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { VoteDetail } from "@/components/vote-detail"
 import { api } from "@/convex/_generated/api"
-import type { Id } from "@/convex/_generated/dataModel"
 import { formatDate } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
@@ -26,14 +25,21 @@ import { pageMetadata } from "@/lib/page-metadata"
  * covered the same case with `.first()`; it was removed after no caller
  * materialised, and its role sits with `getVoteSheetsByKey` now.
  *
- * ## Validating the id before the query
+ * ## Every id that names nothing is a 404, and the query decides that
  *
- * `ctx.db.get` returns null for a well-formed id naming no row, but *throws*
- * for a string that is not an id of that table at all — so `/votes/nonsense`
- * would be a 500 rather than a 404. `looksLikeId` is the guard, and it is
- * deliberately a shape check rather than a parse: Convex ids are opaque, so the
- * only honest local test is "could this be one", and anything that passes and
- * still names nothing comes back null and takes the same 404 path.
+ * `getVoteSheetById` takes a plain string and resolves it with
+ * `ctx.db.normalizeId`, so any segment that is not a `voteSheets` id comes back
+ * null — the same answer as a valid id whose row does not exist — and both take
+ * the `notFound()` path below. It used to take `v.id("voteSheets")`, which
+ * throws on a non-id; `looksLikeId` was meant to stop that here, but a shape
+ * check cannot: `/votes/kn747…cbX`, a real id with its last character changed,
+ * is perfectly id-shaped and was a 500 in production (ENG-314). Convex ids are
+ * opaque and checksummed, so only the backend can say whether one is valid.
+ *
+ * `looksLikeId` stays as a pre-filter: a segment that is obviously not an id
+ * (`/votes/nonsense`, a sentence) 404s without a round trip, and
+ * app/votes/own-resources/page.tsx relies on it as a second line behind
+ * routing order. It is no longer what keeps this page from erroring.
  *
  * The sheet is fetched here rather than in the client component because this
  * one read decides whether the page is a 404, which has to happen before
@@ -55,7 +61,7 @@ function looksLikeId(value: string): boolean {
 
 async function loadSheet(rawId: string) {
   if (!looksLikeId(rawId)) return null
-  return await fetchQuery(api.votes.getVoteSheetById, { id: rawId as Id<"voteSheets"> })
+  return await fetchQuery(api.votes.getVoteSheetById, { id: rawId })
 }
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {

@@ -1,8 +1,11 @@
 "use client"
 
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useLocale } from "@/components/providers/locale-provider"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { initials } from "@/lib/bundestag"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { initials, portraitCredit } from "@/lib/bundestag"
+import type { TranslationKey, TranslationValues } from "@/lib/i18n"
+import { type PortraitStatus, portraitLoader } from "@/lib/portrait-loader"
 import { cn } from "@/lib/utils"
 
 /**
@@ -41,12 +44,22 @@ import { cn } from "@/lib/utils"
  * `MPPhotoCredit` below does that, and components/mp-profile.tsx uses it under
  * the 112 px portrait.
  *
- * Deliberately not `next/image`. The sources are `bundestag.de` URLs the
- * pipeline resolves per MP, so the host list is not known at build time, and
- * every unconfigured host is a hard render error rather than a broken image.
- * `<img>` inside Radix's Avatar degrades to the fallback on error, which is what
- * this data needs — §6.5's WAF rate-limits portraits by IP, so the fallback is
- * a live path and not a theoretical one.
+ * Deliberately not `next/image`. The sources are `bundestag.de` URLs behind the
+ * Enodia WAF, which answers any server-side fetch, including the `/_next/image`
+ * optimiser's, with a 303 to a proof-of-work page that only a browser can pass.
+ * Proxying cannot work, so the browser has to load them itself.
+ *
+ * ## Why not Radix's `AvatarImage` any more (ENG-317)
+ *
+ * `AvatarImage` preloads its `src` the moment it mounts. On a party page that
+ * is one request per member, all in the same tick: 209 for CDU/CSU. Measured
+ * 2026-12-04, that burst got the *reader's* IP challenged by the WAF, and from
+ * then on every portrait on every page came back as an HTML challenge, which
+ * the browser blocks as an image, so the whole site fell back to initials.
+ * lib/portrait-loader.ts now decides when a portrait is fetched: only once it
+ * is on screen, a few at a time, and not at all once the wall has gone up.
+ * The fallback is unchanged, initials on `bg-muted`, and it is what shows
+ * while loading, on error, and when there is no photo or no credit.
  */
 export function MPPhoto({
   name,
@@ -76,20 +89,97 @@ export function MPPhoto({
 }) {
   const { t } = useLocale()
   // Both, or neither. The licence condition, as a single expression.
-  const showPhoto = Boolean(photoUrl && credit)
-  const attribution = credit ? t("mp.photoCredit", { credit }) : null
+  const src = photoUrl && credit ? photoUrl : null
+  const attribution = creditLine(credit, t)
+  const ref = useRef<HTMLSpanElement>(null)
+  const status = usePortraitStatus(src, ref)
 
   return (
-    <Avatar className={cn("size-10", className)}>
-      {showPhoto && photoUrl ? (
-        <AvatarImage src={photoUrl} alt={name} title={attribution ?? undefined} />
-      ) : null}
-      <AvatarFallback className="font-medium text-xs">{initials(name)}</AvatarFallback>
-      {showPhoto && attribution && !creditShownSeparately ? (
+    <Avatar ref={ref} className={cn("size-10", className)} data-portrait={status}>
+      {src && status === "loaded" ? (
+        // biome-ignore lint/performance/noImgElement: next/image cannot fetch these; see above
+        <img
+          src={src}
+          alt={name}
+          title={attribution ?? undefined}
+          data-slot="avatar-image"
+          className="aspect-square size-full rounded-full object-cover"
+        />
+      ) : (
+        <AvatarFallback
+          className="font-medium text-xs"
+          // A portrait that exists but would not load is named as such on
+          // hover; plain initials for a member with no photo say nothing.
+          title={src && status === "error" ? t("mp.photoUnavailable") : undefined}
+        >
+          {initials(name)}
+        </AvatarFallback>
+      )}
+      {src && attribution && !creditShownSeparately ? (
         <span className="sr-only">{attribution}</span>
       ) : null}
     </Avatar>
   )
+}
+
+/** The credit as printed, per §4 of the Bilddatenbank terms: see
+ * `portraitCredit` in lib/bundestag.ts. Null when there is none. */
+function creditLine(
+  credit: string | null | undefined,
+  t: (key: TranslationKey, values?: TranslationValues) => string,
+): string | null {
+  const parsed = portraitCredit(credit)
+  if (!parsed) return null
+  return t(parsed.namesBundestag ? "mp.photoCredit" : "mp.photoCreditVia", {
+    credit: parsed.credit,
+  })
+}
+
+/** Where `src` stands in the shared loader, without asking for it. */
+function useLoaderStatus(src: string | null): PortraitStatus {
+  return useSyncExternalStore(
+    (listener) => portraitLoader().subscribe(listener),
+    () => (src ? portraitLoader().getStatus(src) : "idle"),
+    () => "idle",
+  )
+}
+
+/**
+ * Where this portrait stands in the shared loader, asking for it once the
+ * avatar is near the viewport.
+ *
+ * Server rendering and the first client render both report `idle`, so the
+ * initials are what is in the HTML and hydration never disagrees with it.
+ */
+function usePortraitStatus(
+  src: string | null,
+  ref: React.RefObject<HTMLSpanElement | null>,
+): PortraitStatus {
+  const status = useLoaderStatus(src)
+
+  useEffect(() => {
+    const node = ref.current
+    if (!src || !node) return
+    const loader = portraitLoader()
+    if (loader.getStatus(src) !== "idle") return
+    if (typeof IntersectionObserver === "undefined") {
+      loader.request(src)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loader.request(src)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: "200px" },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [src, ref])
+
+  return status
 }
 
 /**
@@ -111,10 +201,10 @@ export function MPPhotoCredit({
   className?: string
 }) {
   const { t } = useLocale()
-  if (!photoUrl || !credit) return null
-  return (
-    <p className={cn("text-[0.7rem] text-muted-foreground leading-snug", className)}>
-      {t("mp.photoCredit", { credit })}
-    </p>
-  )
+  // Hidden once the portrait has failed: the avatar above is then initials,
+  // and a credit under initials attributes a photograph nobody can see.
+  const failed = useLoaderStatus(photoUrl ?? null) === "error"
+  const line = photoUrl && !failed ? creditLine(credit, t) : null
+  if (!line) return null
+  return <p className={cn("text-[0.7rem] text-muted-foreground leading-snug", className)}>{line}</p>
 }
