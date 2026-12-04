@@ -78,6 +78,30 @@ STREAM_PROTOCOLS = "protocols"
 #: a stage that succeeded advance past the window a failed stage still needs.
 STREAM_REFERRALS = "committee-referrals"
 
+#: How far back the protocol stream re-reads, in place of `OVERLAP`.
+#:
+#: DIP *backdates* protocol amendments. 21/108 and 21/110 carry
+#: `aktualisiert = 2026-12-02T10:26:47+01:00` / `…T14:06:21+01:00`, yet the
+#: 2026-12-03 and 2026-12-04 02:17 UTC syncs both asked for
+#: `f.aktualisiert.start=2026-12-01T10:44:06+01:00` and got only 21/113 back —
+#: the amendments surfaced in the index at least ~36 hours after the timestamp
+#: they carry. An hour of overlap cannot see a record that appears a day and a
+#: half in the past: the moment any later-stamped protocol lands first (a new
+#: sitting, every sitting week), the mark moves past the amendment and no later
+#: run asks for it again.
+#:
+#: Two weeks, because the cost is almost nothing and the miss is permanent.
+#: `/plenarprotokoll` serves 100 records a page and WP21 sees a handful of
+#: protocol updates a week, so the wider window is still one metadata request;
+#: the ~1.2 MB XML behind each record stays gated by `xml_hash`, so an
+#: unchanged sitting re-listed by the wider window costs no download.
+PROTOCOL_LOOKBACK = timedelta(days=14)
+
+#: Streams whose re-read window differs from `OVERLAP`. Only protocols, today:
+#: the late-indexing above was measured there, and the other streams page
+#: hundreds of records a day where a two-week re-read is not free.
+STREAM_OVERLAP: dict[str, timedelta] = {STREAM_PROTOCOLS: PROTOCOL_LOOKBACK}
+
 #: How much further back than the earliest trusted evidence a poisoned
 #: watermark is rewound — see `SyncState.repair_future_watermarks`.
 #:
@@ -159,7 +183,11 @@ class SyncState(BaseModel):
     def since(self, wahlperiode: int, stream: str) -> str | None:
         """The `f.aktualisiert.start` value for one stream's incremental fetch.
 
-        The stored watermark minus `OVERLAP`. Returns None when nothing has
+        The stored watermark minus the stream's overlap — `OVERLAP`, or its
+        entry in `STREAM_OVERLAP` (protocols re-read two weeks, because DIP
+        indexes their amendments late; see `PROTOCOL_LOOKBACK`). The overlap
+        only widens the *query*: the stored mark itself still advances to the
+        newest `aktualisiert` seen. Returns None when nothing has
         been recorded, which is how a `sync` on a fresh host becomes a full
         fetch rather than one that silently starts from now and never
         backfills — and how a stream whose stage failed last night re-reads
@@ -174,7 +202,7 @@ class SyncState(BaseModel):
                 "Ignoring unparseable %s watermark %r for WP%d", stream, stored, wahlperiode
             )
             return None
-        return (parsed - OVERLAP).isoformat()
+        return (parsed - STREAM_OVERLAP.get(stream, OVERLAP)).isoformat()
 
     def advance(
         self,

@@ -378,6 +378,27 @@ class ConvexLoader:
     def upsert_speeches(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
         return self.post_batches("speeches", "speeches", payloads, unit="speech segments")
 
+    def prune_sitting_speeches(
+        self, wahlperiode: int, sitzungnr: int, payloads: Sequence[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Delete the sitting's rows its current parse no longer contains.
+
+        The delete half of re-ingesting an amended protocol (ENG-310): the
+        upsert is idempotent on `(wahlperiode, sitzungnr, mpInternalId,
+        speechIndex)` but cannot remove a segment the revision dropped. `payloads`
+        must be the sitting's *complete* parse — Convex deletes everything not in
+        it — and is never empty (the mutation refuses that, and so does this).
+        """
+        if not payloads:
+            raise ValueError(f"Refusing to prune WP{wahlperiode}/{sitzungnr} to zero segments")
+        keep = [
+            {"mpInternalId": p["mpInternalId"], "speechIndex": p["speechIndex"]} for p in payloads
+        ]
+        return self.post(
+            "speeches/prune-sitting",
+            {"wahlperiode": wahlperiode, "sitzungnr": sitzungnr, "keep": keep},
+        )
+
     def add_activity_events(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
         return self.post_batches("activity-events", "events", payloads, unit="feed events")
 

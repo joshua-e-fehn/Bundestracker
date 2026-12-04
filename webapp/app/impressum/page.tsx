@@ -4,6 +4,7 @@ import { PageHeading } from "@/components/page-heading"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
 import { imprintFromProcessEnv } from "@/lib/imprint"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/impressum` — the provider identification § 5 DDG requires, plus the
@@ -20,10 +21,12 @@ import { imprintFromProcessEnv } from "@/lib/imprint"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/impressum",
     title: t("imprint.title", locale),
     description: t("imprint.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function Impressum() {

@@ -120,6 +120,103 @@ export const upsertSpeeches = internalMutation({
   },
 })
 
+// --- amended protocols ----------------------------------------------------
+
+/**
+ * One segment's natural key within a sitting, as a string. `speechIndex` is
+ * nullable in the schema, so null is spelled out rather than coerced to 0 —
+ * the two must not collide.
+ */
+export function segmentKey(mpInternalId: string, speechIndex: number | null): string {
+  return `${mpInternalId}#${speechIndex === null ? "null" : speechIndex}`
+}
+
+/**
+ * The rows a re-parse of a sitting no longer produces.
+ *
+ * The Bundestag amends protocols after publication (DIP `aktualisiert`, ENG-310).
+ * Re-upserting the new parse is idempotent on `(wahlperiode, sitzungnr,
+ * mpInternalId, speechIndex)`, but an upsert can only *touch* rows — a segment
+ * the revision dropped, or a renumbering that shifts `speechIndex` past the
+ * old tail, leaves a row behind that the source no longer contains, and its
+ * words keep counting towards the member's score. Those are what this returns.
+ */
+export function staleSegments<Row extends { mpInternalId: string; speechIndex: number | null }>(
+  rows: Row[],
+  keep: Iterable<string>,
+): Row[] {
+  const kept = new Set(keep)
+  return rows.filter((row) => !kept.has(segmentKey(row.mpInternalId, row.speechIndex)))
+}
+
+/**
+ * Delete a sitting's speech rows (and per-MP speech feed events) that its
+ * current parse no longer contains — the delete half of re-ingesting an
+ * amended protocol. Called by the pipeline *after* the sitting's upsert.
+ *
+ * `keep` is the complete key set of the parse, never a chunk of it: a partial
+ * list would delete the rows of every other chunk. The pipeline therefore
+ * never calls this for an empty parse (an unreadable or unresolved protocol
+ * is not evidence that a sitting has no speeches).
+ *
+ * Bounded by the same per-sitting ceiling as `getSpeechesBySitting`.
+ */
+export const pruneSittingSpeeches = internalMutation({
+  args: {
+    wahlperiode: v.number(),
+    sitzungnr: v.number(),
+    keep: v.array(
+      v.object({ mpInternalId: v.string(), speechIndex: v.union(v.null(), v.number()) }),
+    ),
+  },
+  returns: v.object({ deleted: v.number(), deletedEvents: v.number() }),
+  handler: async (ctx, args) => {
+    if (args.keep.length === 0) {
+      throw new Error(
+        `Refusing to prune WP${args.wahlperiode}/${args.sitzungnr} to zero segments — ` +
+          "an empty parse is not evidence the sitting has no speeches.",
+      )
+    }
+    if (args.keep.length > MAX_SPEECHES_PER_SITTING) {
+      throw new Error(
+        `keep has ${args.keep.length} segments, over the ${MAX_SPEECHES_PER_SITTING} cap`,
+      )
+    }
+    const rows = await ctx.db
+      .query("speeches")
+      .withIndex("by_wahlperiode_and_sitzungnr_and_mpInternalId_and_speechIndex", (q) =>
+        q.eq("wahlperiode", args.wahlperiode).eq("sitzungnr", args.sitzungnr),
+      )
+      .take(MAX_SPEECHES_PER_SITTING + 1)
+    if (rows.length > MAX_SPEECHES_PER_SITTING) {
+      throw new Error(`Sitting WP${args.wahlperiode}/${args.sitzungnr} exceeds the segment cap`)
+    }
+    const stale = staleSegments(
+      rows,
+      args.keep.map((k) => segmentKey(k.mpInternalId, k.speechIndex)),
+    )
+    for (const row of stale) await ctx.db.delete(row._id)
+
+    // The feed carries one speech event per MP per sitting (see the pipeline's
+    // `speech_event_payloads`), keyed `wp/sitzungnr`. An MP with no segment
+    // left in the parse should not keep a "spoke in this sitting" entry.
+    const speakers = new Set(args.keep.map((k) => k.mpInternalId))
+    const events = await ctx.db
+      .query("activityEvents")
+      .withIndex("by_eventType_and_referenceId", (q) =>
+        q.eq("eventType", "speech").eq("referenceId", `${args.wahlperiode}/${args.sitzungnr}`),
+      )
+      .take(MAX_SPEECHES_PER_SITTING + 1)
+    let deletedEvents = 0
+    for (const event of events) {
+      if (speakers.has(event.mpInternalId)) continue
+      await ctx.db.delete(event._id)
+      deletedEvents++
+    }
+    return { deleted: stale.length, deletedEvents }
+  },
+})
+
 // --- scoring --------------------------------------------------------------
 
 /**

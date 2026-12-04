@@ -316,6 +316,9 @@ pipelineQueryRoute("coverage/vote-scope", internal.votes.voteScopeCoverage)
 ingestionRoute("motions", internal.motions.upsertMotions)
 ingestionRoute("motion-sponsors", internal.motions.upsertMotionSponsors)
 ingestionRoute("speeches", internal.speeches.upsertSpeeches)
+/** The delete half of re-ingesting an amended protocol (ENG-310) — rows the
+ * sitting's current parse no longer contains. See convex/speeches.ts. */
+ingestionRoute("speeches/prune-sitting", internal.speeches.pruneSittingSpeeches)
 ingestionRoute("questions", internal.questions.upsertQuestions)
 ingestionRoute("committee-memberships", internal.committees.upsertCommitteeMemberships)
 

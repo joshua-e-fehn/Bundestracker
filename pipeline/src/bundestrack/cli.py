@@ -16,17 +16,27 @@ fetching lives in `bundestrack.api`, the transforms in `bundestrack.models` and
     python -m bundestrack.cli sync
     pixi run pipeline sync
 
-Exit codes matter to the cron that runs this: a run in which any stage failed
-exits non-zero, even though the other stages committed their work. The
+Exit codes matter to the cron that runs this: a run in which any *core* stage
+failed exits non-zero, even though the other stages committed their work. The
 alternative — reporting success because *most* of it worked — is how a source
 stays broken for a week.
+
+A run in which only *optional* stages failed (`pipeline.sync.OPTIONAL_STAGES`:
+enrichment, seating) is **degraded**: it exits 0, because the records it exists
+to ingest landed, and says DEGRADED on stderr and in `--report-json`. Failing it
+instead is how the schedule stayed red for 14 days over a community source's
+403 — red that no longer distinguished "nothing ingested" from "no portraits".
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import signal
 import sys
+import tempfile
+from pathlib import Path
 
 import click
 
@@ -93,14 +103,21 @@ def init(ctx: click.Context) -> None:
     metavar="DATE",
     help="ISO date to fetch changes from. Defaults to the last recorded sync.",
 )
+@click.option(
+    "--report-json",
+    type=click.Path(dir_okay=False, path_type=Path),
+    metavar="PATH",
+    help="Also write the run's per-stage outcome here as JSON (for the scheduler).",
+)
 @click.pass_context
-def sync(ctx: click.Context, since: str | None) -> None:
+def sync(ctx: click.Context, since: str | None, report_json: Path | None) -> None:
     """Daily incremental sync. This is what the system cron runs."""
     _run(
         ctx,
         "sync",
         electoral_period=CURRENT_ELECTORAL_PERIOD,
         since=since,
+        report_json=report_json,
         run=lambda **kwargs: pipeline.sync(CURRENT_ELECTORAL_PERIOD, since=since, **kwargs),
     )
 
@@ -347,6 +364,7 @@ def _run(
     electoral_period: int,
     run: object,
     since: str | None = None,
+    report_json: Path | None = None,
 ) -> None:
     """Shared body of the three data commands.
 
@@ -377,14 +395,39 @@ def _run(
 
     report = run(settings=settings, dry_run=dry_run)  # type: ignore[operator]
     click.echo(report.summary())
-    if not report.ok:
+    if report_json is not None:
+        _write_json_atomically(report_json, report.as_dict())
+    if report.outcome == pipeline.OUTCOME_DEGRADED:
+        # Exit 0: the core records landed. Loud anyway, so a degraded streak is
+        # seen — the wrapper records it and `check-sync-health.py` can alert.
+        failed = ", ".join(s.name for s in report.stages if not s.ok)
+        click.echo(
+            f"DEGRADED: optional stage(s) failed ({failed}); every core stage succeeded. "
+            "The failed stages retry on the next run.",
+            err=True,
+        )
+    elif report.outcome == pipeline.OUTCOME_FAILURE:
         # Non-zero even though the stages that succeeded committed their work.
         # A cron that sees success because most of it worked is how a broken
         # source stays broken.
         raise click.ClickException(
-            "One or more stages failed — see the report above. Their records are "
+            "One or more core stages failed — see the report above. Their records are "
             "re-fetched on the next run; every write is an upsert."
         )
+
+
+def _write_json_atomically(path: Path, payload: object) -> None:
+    """Write-then-rename in the target's directory, so a reader never sees half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 class Terminated(BaseException):
