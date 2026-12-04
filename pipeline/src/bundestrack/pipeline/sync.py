@@ -1111,6 +1111,12 @@ class Pipeline:
             if seated is not None
             else "seating regenerated"
         )
+        # Seats are the occupied ones, not every mandate row (ENG-305), so a
+        # member who left loses their dot on the next run. Reported so the
+        # first run after that change — which removes several — is legible.
+        removed = response.get("removed")
+        if removed:
+            stage.notes.append(f"{removed} seats of members no longer sitting removed")
 
     # -- helpers -----------------------------------------------------------
 

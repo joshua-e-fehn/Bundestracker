@@ -30,6 +30,13 @@ import { cn } from "@/lib/utils"
  * /seating cannot disagree about the chamber's shape. `partyColor` gives the
  * fills, so a group is the same colour here as in every badge on the site.
  *
+ * ## It counts occupied seats, not mandate rows
+ *
+ * `getFractionSizes` counts `sittingMandates` (lib/tenure.ts) — the seats held
+ * today — so `arc.total` is the same 630 `getChamberStats` puts on the stat
+ * card below it. The dashboard is always the current period, hence the fixed
+ * `seating.basis.current` caption.
+ *
  * ## It draws from the counts, not from the seat rows
  *
  * `getFractionSizes` — one grouped read of the roster — rather than
@@ -128,6 +135,15 @@ export function SeatingPreview({
           </span>
         ))}
       </div>
+
+      {/* What the count above means. A period holds more mandates than seats
+          — everyone who leaves is replaced — and this card once printed the
+          mandate total ("635 Sitze") beside the dashboard's "630 Abgeordnete"
+          (ENG-305). It now counts the seats occupied today, like every other
+          seat figure; this line says so, and where the members who left are. */}
+      <p className="text-[0.7rem] text-muted-foreground leading-snug">
+        {t("seating.basis.current")}
+      </p>
 
       {/* Gold, not `--primary`: this is a call to action inside a card, and
           `--primary` is the page's near-black text colour in light mode, so the

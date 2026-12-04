@@ -1297,14 +1297,6 @@ const de = {
   // *that* parliament — the same warning components/seating-notice.tsx carries.
   "protokoll.chapter1Note":
     "Die Fraktionsgrößen sind amtlich belegt; die Position eines einzelnen Sitzes im Bogen ist es nicht — eine maschinenlesbare Sitzordnung veröffentlicht der Bundestag nicht.",
-  // Why the arc can say more than 630 while the Kapitelüberschrift says 630.
-  // Both Zahlen sind richtig und meinen Verschiedenes: 630 sind die
-  // gleichzeitig besetzten Sitze, der Bogen zählt Mandate, und ein Sitz kann in
-  // einer Wahlperiode zwei davon tragen. Ohne diesen Satz stehen zwei Zahlen
-  // nebeneinander, von denen eine falsch aussieht — genau die Sorte plausibler
-  // Fehlzahl, die diese Codebasis sonst überall vermeidet.
-  "protokoll.chapter1MandateNote":
-    "Der Bogen zählt Mandate, nicht gleichzeitig besetzte Sitze: Scheidet jemand aus und rückt jemand nach, trägt ein Sitz in einer Wahlperiode zwei Mandate. Deshalb liegt die Summe der Fraktionen über den 630 Sitzen des Bundestages.",
 
   "protokoll.chapter2Number": "Kapitel zwei",
   "protokoll.chapter2Title": "Warum Transparenz zählt",
@@ -1385,8 +1377,7 @@ const de = {
 
   // --- seating map ---
   "seating.title": "Sitzverteilung",
-  "seating.subtitle":
-    "Der Plenarsaal nach Fraktionsstärke — jeder Sitz ist ein Mandat der laufenden Wahlperiode.",
+  "seating.subtitle": "Der Plenarsaal nach Fraktionsstärke — jeder Punkt ist ein besetzter Sitz.",
   // The disclaimer §9 requires, and the most important string on the page. The
   // seat *distribution* is real, counted from the roster; the seat *assignment*
   // is invented, because no machine-readable seating plan exists anywhere. A
@@ -1395,6 +1386,15 @@ const de = {
   "seating.syntheticNotice":
     "Synthetische Darstellung: Die Größe jeder Fraktion ist amtlich belegt, die Position eines einzelnen Sitzes nicht. Für die tatsächliche Sitzordnung des Bundestages existieren keine maschinenlesbaren Daten — die Plätze im Bogen sind daher willkürlich vergeben.",
   "seating.seatCount": "{count} Sitze",
+  // Which seats the count, the arc and the group totals are — stated wherever
+  // they appear (ENG-305). A Wahlperiode holds more mandates than seats: every
+  // member who leaves is replaced, and both rows stay on the roster. The arc
+  // counts the seat once, so the sentence says who is left out and where they
+  // can still be found. See `sittingMandates` in lib/tenure.ts.
+  "seating.basis.current":
+    "Gezählt sind die heute besetzten Sitze. Ausgeschiedene Abgeordnete zählen nicht mit und bleiben im Abgeordnetenverzeichnis auffindbar.",
+  "seating.basis.closed":
+    "Gezählt ist die größte gleichzeitige Besetzung der Wahlperiode. Ausgeschiedene und nachgerückte Abgeordnete bleiben im Abgeordnetenverzeichnis auffindbar.",
   "seating.empty": "Für diese Wahlperiode wurde noch keine Sitzverteilung erzeugt.",
   "seating.emptyHint":
     "Die Sitzverteilung wird aus dem Abgeordnetenverzeichnis abgeleitet, sobald die Datenpipeline es geladen hat.",
@@ -3099,8 +3099,6 @@ const en: Dictionary = {
   "protokoll.chapter1SeatsDrawn": "{drawn} of {total} seats",
   "protokoll.chapter1Note":
     "The size of each parliamentary group is backed by official records; the position of any single seat on the arc is not — the Bundestag publishes no machine-readable seating plan.",
-  "protokoll.chapter1MandateNote":
-    "The arc counts mandates, not seats occupied at one time: when a member leaves and a replacement arrives, one seat carries two mandates within an electoral period. That is why the groups sum to more than the Bundestag's 630 seats.",
 
   "protokoll.chapter2Number": "Chapter two",
   "protokoll.chapter2Title": "Why transparency matters",
@@ -3147,11 +3145,14 @@ const en: Dictionary = {
 
   // --- seating map ---
   "seating.title": "Seating map",
-  "seating.subtitle":
-    "The chamber by parliamentary group — one seat per mandate in the current electoral period.",
+  "seating.subtitle": "The chamber by parliamentary group — one dot per occupied seat.",
   "seating.syntheticNotice":
     "Synthetic diagram: the size of each parliamentary group is backed by official records, the position of any individual seat is not. No machine-readable seating plan for the Bundestag exists, so places on the arc are assigned arbitrarily.",
   "seating.seatCount": "{count} seats",
+  "seating.basis.current":
+    "Counts the seats occupied today. Members who have left are not counted and remain listed in the member directory.",
+  "seating.basis.closed":
+    "Counts the chamber at its fullest during the electoral period. Members who left or joined mid-period remain listed in the member directory.",
   "seating.empty": "No seating map has been generated for this electoral period yet.",
   "seating.emptyHint":
     "The seating map is derived from the member roster once the data pipeline has loaded it.",
