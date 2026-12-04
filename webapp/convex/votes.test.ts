@@ -9,7 +9,9 @@ import {
   decideVorgangPage,
   dissentFlagsFor,
   dissentWriteKeys,
+  getVoteSheetById,
   isRebel,
+  loadVoteSheet,
   majorityOf,
   TALLY_SLICE,
   tallyByGroup,
@@ -1063,5 +1065,62 @@ describe("voteSheetSources: stored ballot URLs for replaced-sheet detection (ENG
     const [read] = cost.reads
     expect(read.index).toBe("by_wahlperiode_and_sitzungnr_and_abstimmnr")
     expect(read.eq).toEqual([{ field: "wahlperiode", value: 21 }])
+  })
+})
+
+describe("getVoteSheetById: an id that names nothing is null, never a throw (ENG-314)", () => {
+  // `/votes/kn747ebq8cphpxs70zm8zbz72h8k2cbX` — a real production id with its
+  // last character changed — was a 500, because the argument was
+  // `v.id("voteSheets")` and a mis-checksummed id fails that validator before
+  // the handler runs. The URL is the input here, so the argument has to accept
+  // any string and the handler has to turn "not an id of this table" into null.
+  const realId = "kn747ebq8cphpxs70zm8zbz72h8k2cbj"
+  const sheet = { _id: realId, title: "Haushaltsgesetz 2027" }
+
+  /** `recordingCtx` plus the one `db` method it does not model. `normalizeId`
+   * is Convex's own validity check, so the fake answers it from the fixture:
+   * an id of a stored row normalises, anything else is null — which is what
+   * the real one does for a malformed id, a wrong checksum, or another table's. */
+  function ctxWith(known: string[]) {
+    const { ctx, cost } = recordingCtx({ voteSheets: [sheet] })
+    const normalized: Array<[string, string]> = []
+    ;(ctx.db as unknown as { normalizeId: unknown }).normalizeId = (table: string, id: string) => {
+      normalized.push([table, id])
+      return known.includes(id) ? id : null
+    }
+    return { ctx, cost, normalized }
+  }
+
+  test("the argument validator is a plain string, not v.id", () => {
+    // The regression this pins: put `v.id("voteSheets")` back and every
+    // id-shaped-but-invalid URL is a 500 again, with no handler code involved.
+    // `exportArgs` is on the registered function at runtime (it is what
+    // `convex deploy` reads) but not on its public type.
+    const registered = getVoteSheetById as unknown as { exportArgs(): string }
+    const args = JSON.parse(registered.exportArgs())
+    expect(args.value.id.fieldType).toEqual({ type: "string" })
+  })
+
+  test("an id that does not normalise is null without a read", async () => {
+    const { ctx, cost, normalized } = ctxWith([realId])
+    for (const raw of ["kn747ebq8cphpxs70zm8zbz72h8k2cbX", "notavalidid", "", "a".repeat(32)]) {
+      expect(await loadVoteSheet(ctx, raw)).toBeNull()
+    }
+    expect(normalized.every(([table]) => table === "voteSheets")).toBe(true)
+    // `ctx.db.get` with a non-id is what throws in production; it must not be
+    // reached at all.
+    expect(cost.gets).toBe(0)
+  })
+
+  test("a valid id still resolves to its row", async () => {
+    const { ctx, cost } = ctxWith([realId])
+    expect(await loadVoteSheet(ctx, realId)).toEqual(sheet as never)
+    expect(cost.gets).toBe(1)
+  })
+
+  test("a valid id whose row is gone is the same null", async () => {
+    const gone = "kn72wtz647kbcf4e5fd2xrtxns8ba5sj"
+    const { ctx } = ctxWith([realId, gone])
+    expect(await loadVoteSheet(ctx, gone)).toBeNull()
   })
 })

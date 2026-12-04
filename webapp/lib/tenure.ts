@@ -145,3 +145,76 @@ export function normalisedScore(total: number, span: MandateSpan, asOf: string):
   if (months * DAYS_PER_MONTH < MIN_TENURE_DAYS) return null
   return Math.round((total / months) * 100) / 100
 }
+
+// --- who holds a seat -------------------------------------------------------
+//
+// Here rather than in convex/stats.ts because four Convex modules (stats, mps,
+// seating, inquiry) need the same answer, and the answer is about
+// `datesInOffice` — this module's subject. Pure, so it is tested directly.
+
+/** Anything carrying a mandate span — an `mps` row, or a test fixture. */
+type Spanned = { datesInOffice: MandateSpan }
+
+/** Whether a mandate held its seat on `day` (an ISO date). Ends are exclusive:
+ * a seat handed over on one date is a succession, not two seats for a day. An
+ * unknown span counts throughout — it is unknown, not empty. */
+function sitsOn(row: Spanned, day: string): boolean {
+  const span = row.datesInOffice
+  if (!span) return true
+  return span.start <= day && (span.end === null || span.end > day)
+}
+
+/**
+ * The mandates that make up the chamber — the rows every seat count, the
+ * seating arc and the per-Fraktion totals are drawn from.
+ *
+ * ## While a period runs: who sits today
+ *
+ * An open `end` means still serving (convex/schema.ts), so the chamber is the
+ * open mandates. Members who left mid-period — the predecessor of every
+ * successor — are excluded here and nowhere else: their rows stay on the
+ * roster (`/mps`, profiles, rankings), because their record is real even though
+ * their seat is now someone else's. A missing `datesInOffice` counts as
+ * serving: the span is unknown rather than closed, and dropping those would
+ * under-report the chamber on a partial ingest.
+ *
+ * Before ENG-305 the arc and the group counts used every mandate row instead,
+ * so the dashboard printed "635 Sitze" beside "630 Abgeordnete" for WP21.
+ *
+ * ## Once it has ended: the chamber at its fullest
+ *
+ * ⚠ **A closed period has no open mandates at all.** Every WP20 row carries the
+ * dissolution as its `end`, so "who sits today" is nobody — which would set
+ * `empty` and have the home page say a full roster has no data. The honest
+ * figure is the seats the period held: the mandates in office on the day the
+ * most were (`peakSitting`). For the live period both rules give `635 − 5`.
+ */
+export function sittingMandates<Row extends Spanned>(rows: readonly Row[]): Row[] {
+  const open = rows.filter((row) => row.datesInOffice?.end == null)
+  return open.length > 0 ? open : peakSitting(rows)
+}
+
+/**
+ * The mandates in office on the day the most of them overlapped.
+ *
+ * Candidate days are the start dates: the count only rises when someone
+ * starts, so the maximum is always reached on one. Ties go to the **latest**
+ * such day — the chamber as it most recently stood at full strength, rather
+ * than an earlier composition of the same size. Quadratic in the worst case,
+ * which here is ~100 distinct start days × ~770 rows for the largest period:
+ * trivially inside one query.
+ *
+ * A row with no span sits throughout (see `sitsOn`); a roster made only of
+ * those has no candidate day and is returned whole.
+ */
+export function peakSitting<Row extends Spanned>(rows: readonly Row[]): Row[] {
+  const days = new Set<string>()
+  for (const row of rows) if (row.datesInOffice) days.add(row.datesInOffice.start)
+  if (days.size === 0) return [...rows]
+  let best: Row[] = []
+  for (const day of [...days].sort()) {
+    const sitting = rows.filter((row) => sitsOn(row, day))
+    if (sitting.length >= best.length) best = sitting
+  }
+  return best
+}

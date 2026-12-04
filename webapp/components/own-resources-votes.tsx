@@ -180,7 +180,7 @@ function BallotCard({
               {t(OWN_RESOURCE_TOPIC_KEYS[curated.topic])}
             </Badge>
           )}
-          <VoteOutcomeBadge result={sheet.result} locale={locale} />
+          <VoteOutcomeBadge result={sheet.result} date={sheet.date} locale={locale} />
         </div>
       </div>
 

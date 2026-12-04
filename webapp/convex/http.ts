@@ -289,6 +289,15 @@ pipelineQueryRoute("votes/missing-vorgang", internal.votes.voteSheetsMissingVorg
 pipelineQueryRoute("votes/sources", internal.votes.voteSheetSources)
 
 /**
+ * The ENG-303 outcome backfill: ballots stored with an empty `result`, and the
+ * patch that fills one from DIP's `beschlusstenor`. Same contract as the
+ * vorgang pair above — only an empty outcome is ever written, never a blank one, and a
+ * differing stored outcome is reported as a conflict and left alone.
+ */
+pipelineQueryRoute("votes/missing-result", internal.votes.voteSheetsMissingResult)
+ingestionRoute("votes/backfill-result", internal.votes.backfillVoteSheetResult)
+
+/**
  * Coverage answers for operators — the three counters that used to be public
  * `query()`s in their modules with no UI caller and no automated operator
  * caller. Reached over `POST /api/pipeline/coverage/<name>` with the same

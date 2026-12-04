@@ -458,6 +458,44 @@ class ConvexLoader:
             for key in ("patched", "unchanged", "conflicts", "unknown")
         }
 
+    def missing_vote_result(
+        self,
+        wahlperiode: int,
+        cursor: dict[str, int] | None = None,
+        *,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """One page of ballots in a period whose outcome is still empty (ENG-303).
+
+        Same paging contract as `missing_vote_vorgang`; each sheet also carries
+        its stored `dipVorgangId`, so the caller can refuse an outcome whose
+        procedure disagrees with the stored link.
+        """
+        if self.dry_run:
+            return {"sheets": [], "nextCursor": None, "done": True}
+        payload: dict[str, Any] = {"wahlperiode": wahlperiode, "limit": limit}
+        if cursor is not None:
+            payload["cursor"] = cursor
+        return self._request("POST", "votes/missing-result", payload)
+
+    def patch_vote_result(
+        self, wahlperiode: int, patches: Sequence[dict[str, Any]]
+    ) -> dict[str, int]:
+        """Batch-attach DIP outcomes to ballots whose `result` is empty.
+
+        `backfillVoteSheetResult` only fills an empty result: a stored tenor
+        that differs is a `conflict` and is left alone, the same contract as
+        `patch_vote_vorgang`.
+        """
+        response = self.post(
+            "votes/backfill-result",
+            {"wahlperiode": wahlperiode, "patches": list(patches)},
+        )
+        return {
+            key: int(response.get(key, 0))
+            for key in ("patched", "unchanged", "conflicts", "unknown")
+        }
+
     def backfill_vote_record_scope(
         self,
         *,

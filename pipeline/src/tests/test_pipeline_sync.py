@@ -2707,3 +2707,203 @@ def test_repair_vote_sources_walks_past_the_unchanged_streak(tmp_path) -> None:
     assert report.ok, report.summary()
     assert votes.fetched == [new[1][1]]
     assert [p["sourceUrl"] for p in loader.posted("vote-sheets")] == [new[1][1]]
+
+
+# --- ENG-303: ballot outcomes ---------------------------------------------
+
+
+def test_the_referral_walk_collects_each_named_votes_outcome() -> None:
+    pipeline, _ = build(
+        dip=StubDIP(positionen=[_named_step(id="A", vorgang_id="V1", tally="519:43:0")])
+    )
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_committee_referrals(report, since=None)
+
+    from bundestrack.pipeline.transform import BallotOutcome
+
+    assert pipeline._ballot_outcomes == {
+        (90, 519, 43, 0): BallotOutcome("Ablehnung der Vorlage", None)
+    }
+
+
+def test_an_outcome_whose_procedure_is_ambiguous_across_batches_is_dropped(monkeypatch) -> None:
+    """Same tenor, two procedures, different batches: the procedure link is
+    dropped (M1), and the outcome goes with it — it names no single decision."""
+    import bundestrack.pipeline.sync as sync_module
+
+    monkeypatch.setattr(sync_module, "STREAM_BATCH", 1)
+    pipeline, _ = build(
+        dip=StubDIP(
+            positionen=[
+                _named_step(id="A", vorgang_id="V1"),
+                _named_step(id="B", vorgang_id="V2"),
+            ]
+        )
+    )
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_committee_referrals(report, since=None)
+
+    assert pipeline._ballot_outcomes == {}
+
+
+def test_load_votes_posts_the_resolved_outcome(tmp_path) -> None:
+    from bundestrack.pipeline.transform import BallotOutcome, ballot_key
+
+    votes = RealVoteSheetStub([_real_wp21_sheet_link()])
+    pipeline, loader = build(dip=StubDIP(), votes=votes, tmp_path=tmp_path)
+    report = RunReport(21, "backfill")
+    pipeline.load_roster(report)
+    sheet = votes.fetch_sheet(_real_wp21_sheet_link())
+    votes.fetched.clear()
+    pipeline._ballot_outcomes[ballot_key(sheet)] = BallotOutcome(
+        "Ablehnung der Vorlage", "Annahme der Beschlussempfehlung auf Ablehnung"
+    )
+
+    pipeline.load_votes(report, incremental=False)
+
+    (payload,) = loader.posted("vote-sheets")
+    assert payload["result"] == "Ablehnung der Vorlage"
+    assert payload["resultNote"] == "Annahme der Beschlussempfehlung auf Ablehnung"
+
+
+def test_a_sync_with_no_dip_match_does_not_blank_a_stored_outcome(tmp_path) -> None:
+    """The no-blanking guarantee end to end on the pipeline side: a re-post of
+    a ballot this run has no outcome for omits `result`, so Convex keeps
+    whatever an earlier run attached (see `sheetWriteFields`)."""
+    votes = RealVoteSheetStub([_real_wp21_sheet_link()])
+    pipeline, loader = build(dip=StubDIP(), votes=votes, tmp_path=tmp_path)
+    report = RunReport(21, "backfill")
+    pipeline.load_roster(report)
+    pipeline.load_committee_referrals(report, since=None)
+
+    pipeline.load_votes(report, incremental=False)
+
+    (payload,) = loader.posted("vote-sheets")
+    assert "result" not in payload
+    assert "resultNote" not in payload
+
+
+class OutcomeBackfillLoader(RecordingLoader):
+    """Scriptable `missing_vote_result`, recording `patch_vote_result`."""
+
+    def __init__(self, missing_pages: list[dict]) -> None:
+        super().__init__()
+        self._missing = list(missing_pages)
+        self.result_patches: list[tuple[int, list[dict]]] = []
+
+    def missing_vote_result(self, wahlperiode, cursor=None, *, limit=200):
+        if self._missing:
+            return self._missing.pop(0)
+        return {"sheets": [], "nextCursor": None, "done": True}
+
+    def patch_vote_result(self, wahlperiode, patches):
+        self.result_patches.append((wahlperiode, list(patches)))
+        return {"patched": len(patches), "unchanged": 0, "conflicts": 0, "unknown": 0}
+
+
+def _missing_sheet(sitzungnr, abstimmnr, yes, no, abstain, dip_vorgang_id=None) -> dict:
+    return {
+        "sitzungnr": sitzungnr,
+        "abstimmnr": abstimmnr,
+        "yesCount": yes,
+        "noCount": no,
+        "abstainCount": abstain,
+        "dipVorgangId": dip_vorgang_id,
+    }
+
+
+def _outcome_pipeline(loader: OutcomeBackfillLoader) -> Pipeline:
+    pipeline, _ = build(
+        dip=StubDIP(positionen=[_named_step(id="A", vorgang_id="V1", tally="519:43:0")])
+    )
+    pipeline.loader = loader
+    return pipeline
+
+
+def test_patch_vote_outcomes_fills_only_resolved_ballots() -> None:
+    """The existing-row backfill: result-less ballots whose key the walk
+    resolved are patched; the rest — a real divergence — stay empty rather
+    than being given a guess."""
+    loader = OutcomeBackfillLoader(
+        [
+            {
+                "sheets": [
+                    _missing_sheet(90, 8, 519, 43, 0, "V1"),
+                    _missing_sheet(90, 9, 316, 260, 0),
+                ],
+                "nextCursor": None,
+                "done": True,
+            }
+        ]
+    )
+    pipeline = _outcome_pipeline(loader)
+    report = RunReport(21, "backfill-vote-vorgang")
+    pipeline.load_roster(report)
+    pipeline.load_committee_referrals(report, since=None)
+
+    totals = pipeline.patch_vote_outcomes(report)
+
+    assert totals["sheets_scanned"] == 2
+    assert loader.result_patches == [
+        (
+            21,
+            [
+                {
+                    "sitzungnr": 90,
+                    "abstimmnr": 8,
+                    "result": "Ablehnung der Vorlage",
+                    "resultNote": None,
+                }
+            ],
+        )
+    ]
+
+
+def test_patch_vote_outcomes_refuses_an_outcome_whose_procedure_disagrees() -> None:
+    """A ballot already linked to procedure X whose tally now resolves to Y has
+    collided with some other decision; attaching Y's outcome would be a guess."""
+    loader = OutcomeBackfillLoader(
+        [
+            {
+                "sheets": [_missing_sheet(90, 8, 519, 43, 0, "SOMETHING-ELSE")],
+                "nextCursor": None,
+                "done": True,
+            }
+        ]
+    )
+    pipeline = _outcome_pipeline(loader)
+    report = RunReport(21, "backfill-vote-vorgang")
+    pipeline.load_roster(report)
+    pipeline.load_committee_referrals(report, since=None)
+
+    totals = pipeline.patch_vote_outcomes(report)
+
+    assert totals["patches_sent"] == 0
+    assert loader.result_patches == []
+
+
+def test_patch_vote_outcomes_is_a_no_op_without_dip_outcomes() -> None:
+    """A failed or empty referral walk must not reach Convex at all — there is
+    nothing to attach, and nothing here may ever send a blank outcome."""
+    loader = OutcomeBackfillLoader([])
+    pipeline, _ = build(dip=StubDIP())
+    pipeline.loader = loader
+    report = RunReport(21, "sync")
+
+    totals = pipeline.patch_vote_outcomes(report)
+
+    assert totals["sheets_scanned"] == 0
+    assert loader.result_patches == []
+
+
+def test_sync_runs_the_outcome_pass_after_the_votes() -> None:
+    pipeline, _ = build()
+
+    report = sync(21, pipeline=pipeline)
+
+    names = [stage.name for stage in report.stages]
+    assert names.index("vote-outcomes") == names.index("votes") + 1
