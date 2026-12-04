@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/convex/_generated/api"
 import { formatCount } from "@/lib/format"
 import { partyColor, partyLabel } from "@/lib/parties"
-import { buildArc, CHAPTERS, REVEAL_FLOOR, revealThreshold, STATUTORY_SEATS } from "@/lib/protokoll"
+import { buildArc, CHAPTERS, REVEAL_FLOOR, revealThreshold } from "@/lib/protokoll"
 import { cn } from "@/lib/utils"
 
 /**
@@ -368,22 +368,14 @@ export function ChapterChamber({ wahlperiode }: { wahlperiode: number | null | u
           </Link>
         </p>
 
-        {/* Why the arc can total more than the 630 in this chapter's own
-            heading. Both figures are right and they count different things:
-            `getFractionSizes` groups *mandates*, and a seat vacated mid-period
-            carries two of them, where 630 is the seats occupied at once (§6.2 —
-            635 mandate rows minus 5 departures). convex/stats.ts records the
-            divergence and says the arc "should be reconciled"; reconciling the
-            numbers is out of scope here, but leaving two contradictory figures
-            on one screen is not — an unexplained 635 beside a heading that says
-            630 is exactly the plausible wrong number this codebase refuses
-            everywhere else.
-
-            Shown only when they actually differ. A period with no replacements
-            has nothing to explain, and a permanent footnote about an
-            arithmetic that did not happen is its own small dishonesty. */}
-        {arc !== null && arc.total !== STATUTORY_SEATS ? (
-          <p className="text-balance text-xs">{t("protokoll.chapter1MandateNote")}</p>
+        {/* Which seats the arc counts. It used to total 635 under a heading
+            that says 630 and carried a footnote explaining the gap; the arc now
+            draws only the seats occupied today (`sittingMandates`,
+            lib/tenure.ts), so the figures agree and what is left is saying
+            which seats those are — and that members who left are still on the
+            roster (ENG-305). The home page is always the current period. */}
+        {arc !== null && arc.total > 0 ? (
+          <p className="text-balance text-xs">{t("seating.basis.current")}</p>
         ) : null}
       </div>
     </div>

@@ -3,6 +3,8 @@ import {
   DAYS_PER_MONTH,
   MIN_TENURE_DAYS,
   normalisedScore,
+  peakSitting,
+  sittingMandates,
   tenureDays,
   tenureMonths,
 } from "./tenure"
@@ -131,5 +133,78 @@ describe("normalisedScore", () => {
     // Sorted on, so an unrounded float orders two identical rates on the last
     // bit. 100 / (91/30) = 32.967...
     expect(normalisedScore(100, { start: "2026-01-01", end: "2026-04-01" }, TODAY)).toBe(32.97)
+  })
+})
+
+/**
+ * Who holds a seat — the rule every seat count on the site goes through
+ * (ENG-305). The arc, the per-group counts, the quorum and the headline used to
+ * disagree by exactly the members who left mid-period.
+ */
+describe("sittingMandates", () => {
+  const span = (id: string, start: string, end: string | null) => ({
+    id,
+    datesInOffice: { start, end },
+  })
+  const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort()
+
+  test("a running period is the open mandates: departures out, successors in", () => {
+    const rows = [
+      span("stays", "2025-03-25", null),
+      span("left", "2025-03-25", "2025-06-30"),
+      span("successor", "2025-07-01", null),
+    ]
+    expect(ids(sittingMandates(rows))).toEqual(["stays", "successor"])
+  })
+
+  test("WP21's shape: 635 mandate rows are 630 seats", () => {
+    const rows = [
+      ...Array.from({ length: 625 }, (_, i) => span(`open-${i}`, "2025-03-25", null)),
+      ...Array.from({ length: 5 }, (_, i) => span(`left-${i}`, "2025-03-25", "2026-01-31")),
+      ...Array.from({ length: 5 }, (_, i) => span(`new-${i}`, "2026-02-01", null)),
+    ]
+    expect(rows).toHaveLength(635)
+    expect(sittingMandates(rows)).toHaveLength(630)
+  })
+
+  test("an unknown span counts as serving", () => {
+    const rows = [{ id: "unknown", datesInOffice: null }, span("left", "2025-03-25", "2025-06-30")]
+    expect(ids(sittingMandates(rows))).toEqual(["unknown"])
+  })
+
+  test("a closed period is the chamber at its fullest, not empty", () => {
+    // Every row carries the dissolution as its end, so "open" is nobody.
+    const rows = [
+      span("a", "2021-10-26", "2025-03-25"),
+      span("b", "2021-10-26", "2023-06-30"),
+      span("b2", "2023-07-01", "2025-03-25"),
+    ]
+    expect(sittingMandates(rows)).toHaveLength(2)
+  })
+})
+
+describe("peakSitting", () => {
+  const span = (id: string, start: string, end: string | null) => ({
+    id,
+    datesInOffice: { start, end },
+  })
+
+  test("a same-day handover is one seat, not two", () => {
+    const rows = [span("a", "2021-10-26", "2023-06-30"), span("b", "2023-06-30", "2025-03-25")]
+    expect(peakSitting(rows)).toHaveLength(1)
+  })
+
+  test("ties go to the most recent full chamber", () => {
+    // Two compositions of one seat each; the later one is how the chamber
+    // last stood, which is the one a closed period's arc should draw.
+    const rows = [
+      span("first", "2021-10-26", "2023-06-30"),
+      span("then", "2023-07-01", "2025-03-25"),
+    ]
+    expect(peakSitting(rows).map((row) => row.id)).toEqual(["then"])
+  })
+
+  test("no spans at all returns every row", () => {
+    expect(peakSitting([{ id: "x", datesInOffice: null }])).toHaveLength(1)
   })
 })
