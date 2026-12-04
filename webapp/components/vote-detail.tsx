@@ -219,7 +219,9 @@ export function VoteDetail({
           <p className="flex gap-2 rounded-md border border-vote-abstain/40 bg-vote-abstain/10 p-3 text-xs leading-relaxed">
             <AlertTriangle className="mt-px size-4 shrink-0" aria-hidden="true" />
             <span>
-              {t("votes.tallyMismatch")}{" "}
+              {talliedTotal < publishedTotal
+                ? t("votes.tallyMissingMembers", { count: publishedTotal - talliedTotal })
+                : t("votes.tallyMismatch")}{" "}
               <span className="tabular-nums">
                 {t("votes.tallyPublished")}: {publishedTotal} · {t("votes.tallyCounted")}:{" "}
                 {talliedTotal}
