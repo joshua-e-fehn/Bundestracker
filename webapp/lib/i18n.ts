@@ -328,6 +328,8 @@ const de = {
     "Geteilt wird durch die Kalenderzeit im Amt, nicht durch Sitzungswochen — der Sitzungskalender ist nirgends maschinenlesbar veröffentlicht. Über eine ganze Wahlperiode liegen beide nah beieinander, für einzelne Monate nicht.",
   "rankings.normalisedUnrankable":
     "{count} Mandat(e) ohne Wertung: keine erfasste Mandatszeit oder weniger als 30 Tage im Amt. Ein zu kurzer Zeitraum ergibt keine belastbare Quote — deshalb erscheinen sie hier nicht statt mit dem Wert null.",
+  "rankings.bottomWithheld":
+    "{count} Mandat(e) erscheinen in aufsteigender Reihenfolge nicht: Am unteren Ende stehen nur Abgeordnete mit vollständiger Datenzuordnung und — bei Gesamtwerten — vollem Mandat im Zeitraum. Wer später nachgerückt oder ausgeschieden ist oder keine DIP-Personenzuordnung hat, läge dort mangels Daten, nicht mangels Aktivität.",
   "rankings.noPreviousMonth":
     "Für die gesamte Wahlperiode gibt es keinen Vormonat. Wählen Sie einen Monat.",
 
@@ -1220,7 +1222,13 @@ const de = {
   // without saying so. The sentence names the board that does divide, because a
   // caveat a reader can act on beats one they can only note.
   "home.bottomMPsCaveat":
-    "Ein niedriger Wert heißt „wenig erfasst“, nicht „wenig gearbeitet“: Ausschussberatungen, Wahlkreisarbeit und Regierungsämter hinterlassen in den offenen Daten kaum Spuren. Verglichen werden außerdem Gesamtwerte — wer erst im Lauf der Wahlperiode nachgerückt ist, hatte weniger Zeit, einen zu sammeln; die Rangliste „Aktivität je Monat im Amt“ rechnet das heraus. Nur bewertete Mandate erscheinen hier.",
+    "Ein niedriger Wert heißt „wenig erfasst“, nicht „wenig gearbeitet“: Ausschussberatungen, Wahlkreisarbeit und Regierungsämter hinterlassen in den offenen Daten kaum Spuren. Verglichen werden Gesamtwerte; wer erst im Lauf der Wahlperiode nachgerückt oder ausgeschieden ist, erscheint hier deshalb nicht — die Rangliste „Aktivität je Monat im Amt“ vergleicht auch diese Mandate. Nur bewertete Mandate erscheinen hier.",
+  // Who the bottom board can name at all (ENG-318): a member who joined late,
+  // left mid-term, or whose DIP identity was never resolved reaches the bottom
+  // for want of data, and is left off rather than named. See
+  // `hasFullDataBasis` in lib/tenure.ts.
+  "home.bottomMPsBasis":
+    "Nur Abgeordnete mit vollem Mandat im Zeitraum und vollständiger Datenzuordnung.",
   "home.latestVotesTitle": "Neueste namentliche Abstimmungen",
   "home.feedTitle": "Zuletzt geschehen",
   "home.showAll": "Alle ansehen",
@@ -2505,6 +2513,8 @@ const en: Dictionary = {
     "The divisor is calendar time in office, not sitting weeks — the sitting calendar is published nowhere in machine-readable form. Across a whole electoral period the two are close; for a single month they are not.",
   "rankings.normalisedUnrankable":
     "{count} mandate(s) not ranked: no recorded time in office, or less than 30 days served. Too short a span yields no dependable rate — so they are absent here rather than shown as zero.",
+  "rankings.bottomWithheld":
+    "{count} mandate(s) not shown in ascending order: the bottom of a board names only members with complete data matching and — for totals — a full mandate over the period. A member who joined late, left, or has no DIP person record would sit there for want of data, not of activity.",
   "rankings.noPreviousMonth":
     "The whole electoral period has no previous month. Pick a month instead.",
 
@@ -3068,7 +3078,9 @@ const en: Dictionary = {
   "home.bottomMPsTitle": "Least recorded activity",
   "home.bottomMPsSubtitle": "Lowest activity score in the current electoral period",
   "home.bottomMPsCaveat":
-    "A low figure means “little recorded”, not “little done”: committee deliberation, constituency work and government office leave next to no trace in the open data. These are also totals — a member who took their seat part-way through the electoral period had less time to accumulate one, which the “activity per month in office” board corrects for. Only scored mandates appear here.",
+    "A low figure means “little recorded”, not “little done”: committee deliberation, constituency work and government office leave next to no trace in the open data. These are totals, so a member who took their seat or left part-way through the electoral period does not appear here — the “activity per month in office” board compares those mandates too. Only scored mandates appear here.",
+  "home.bottomMPsBasis":
+    "Only members with a full mandate over the period and complete data matching.",
   "home.latestVotesTitle": "Latest named votes",
   "home.feedTitle": "Latest activity",
   "home.showAll": "Show all",

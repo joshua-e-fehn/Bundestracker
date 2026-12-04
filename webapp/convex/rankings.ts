@@ -12,7 +12,7 @@ import {
 // The tenure denominator, imported rather than restated — see
 // `getNormalisedRankings`, which is the only board whose figure is not a stored
 // column and therefore the only one that could grow a second copy of a formula.
-import { normalisedScore, tenureDays } from "../lib/tenure"
+import { type BottomRule, fullDataBasis, normalisedScore, tenureDays } from "../lib/tenure"
 // The candidate-month enumerator, imported rather than restated — see
 // `getRankingFilterOptions`, the only caller that needs a date range turned
 // into a list of `YYYY-MM` strings.
@@ -197,7 +197,9 @@ async function scoredRoster(
   wahlperiode: number,
   month: string | null,
   filters: Filters,
-): Promise<Array<{ score: Doc<"activityScores">; mp: Doc<"mps"> }>> {
+  direction: "asc" | "desc" = "desc",
+  bottomRule: BottomRule = "full",
+): Promise<{ joined: Array<{ score: Doc<"activityScores">; mp: Doc<"mps"> }>; withheld: number }> {
   const [scores, mps] = await Promise.all([
     ctx.db
       .query("activityScores")
@@ -208,14 +210,28 @@ async function scoredRoster(
     periodRoster(ctx, wahlperiode),
   ])
 
+  // Read ascending, the first rows a reader sees are the bottom of the board,
+  // and that end names only members with the full data basis — see
+  // `hasFullDataBasis` in lib/tenure.ts. Judged against the whole roster, not
+  // the filtered one: the window is the period's, whatever the filter.
+  const eligible =
+    direction === "asc"
+      ? fullDataBasis([...mps.values()], month === null ? null : monthWindow(month), bottomRule)
+      : null
+
   const nowMs = Date.now()
   const joined = []
+  let withheld = 0
   for (const score of scores) {
     const mp = mps.get(score.mpInternalId)
     if (!mp || !passes(mp, filters, nowMs)) continue
+    if (eligible !== null && !eligible(mp)) {
+      withheld++
+      continue
+    }
     joined.push({ score, mp })
   }
-  return joined
+  return { joined, withheld }
 }
 
 /** The wire shape, minus the rank — assigned after sorting. */
@@ -305,14 +321,27 @@ export const getMetricRankings = query({
     ...rankingFilters,
     ...pageArgs,
   },
-  returns: v.object({ rows: v.array(rankingRow), total: v.number() }),
+  returns: v.object({
+    rows: v.array(rankingRow),
+    total: v.number(),
+    /** Members the filters admitted but an ascending read leaves out, because
+     * the bottom of a board names only members with the full data basis (see
+     * `scoredRoster`). Always 0 descending. */
+    withheld: v.number(),
+  }),
   handler: async (ctx, args) => {
     // Validates `month` before anything is read: an unpadded "2026-6" is stored
     // under a key no reader queries and would otherwise return an empty board
     // that looks like a month nobody worked. See `monthWindow`'s header.
     monthWindow(args.month)
 
-    const joined = await scoredRoster(ctx, args.wahlperiode, args.month, args)
+    const { joined, withheld } = await scoredRoster(
+      ctx,
+      args.wahlperiode,
+      args.month,
+      args,
+      args.direction,
+    )
     const rows = joined.map(({ score, mp }) => toRow(score, mp))
 
     const metric = args.metric
@@ -321,7 +350,10 @@ export const getMetricRankings = query({
       (row) => (args.direction === "asc" ? -row[metric] : row[metric]),
       (row) => row.name,
     )
-    return paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50))
+    return {
+      ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
+      withheld,
+    }
   },
 })
 
@@ -392,11 +424,23 @@ export const getNormalisedRankings = query({
      * mandate span, or one below the floor. Stated rather than swallowed; see
      * the header. */
     unrankable: v.number(),
+    /** As on `getMetricRankings`, but under the `"identity"` rule only: this
+     * board divides by tenure, so a partial mandate is compared fairly and
+     * stays; a member with no DIP identity does not. Counted apart from
+     * `unrankable`, which is a different reason (no rate at all). */
+    withheld: v.number(),
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
 
-    const joined = await scoredRoster(ctx, args.wahlperiode, args.month, args)
+    const { joined, withheld } = await scoredRoster(
+      ctx,
+      args.wahlperiode,
+      args.month,
+      args,
+      args.direction,
+      "identity",
+    )
 
     // One `asOf` for every row in the query, the same rule `passes` follows for
     // age brackets: two members' denominators must not be measured against
@@ -424,6 +468,7 @@ export const getNormalisedRankings = query({
     return {
       ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
       unrankable,
+      withheld,
     }
   },
 })
@@ -476,7 +521,9 @@ export const getRisingRankings = query({
     monthWindow(args.month)
     monthWindow(args.previousMonth)
 
-    const [current, previous] = await Promise.all([
+    const [{ joined: current }, previous] = await Promise.all([
+      // Descending only — the board ranks the biggest rise first and has no
+      // ascending read, so nothing is withheld here.
       scoredRoster(ctx, args.wahlperiode, args.month, args),
       ctx.db
         .query("activityScores")

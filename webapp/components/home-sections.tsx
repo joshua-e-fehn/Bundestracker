@@ -203,6 +203,7 @@ function ActivityBoard({
   titleKey,
   subtitleKey,
   caveatKey,
+  basisKey,
   level,
 }: {
   wahlperiode: number | null | undefined
@@ -211,6 +212,9 @@ function ActivityBoard({
   titleKey: TranslationKey
   subtitleKey: TranslationKey
   caveatKey?: TranslationKey
+  /** Who the board can name at all — the ascending board's eligibility rule,
+   * stated directly under the cards so it is read with them. */
+  basisKey?: TranslationKey
   level?: SectionLevel
 }) {
   const { t } = useLocale()
@@ -219,7 +223,20 @@ function ActivityBoard({
     api.activityScores.getRankings,
     // `month: null` is the whole-period total, not a missing argument — the
     // monthly rows are the contribution-graph cells. See convex/schema.ts.
-    skip ? "skip" : { wahlperiode, month: null, limit: TOP_MP_COUNT, direction },
+    //
+    // The bottom end names only members with a full data basis — a mandate
+    // covering the whole period and a resolved DIP identity. Anyone else
+    // reaches it for want of data rather than activity; see `hasFullDataBasis`
+    // in lib/tenure.ts. `basisKey` below says so beside the names.
+    skip
+      ? "skip"
+      : {
+          wahlperiode,
+          month: null,
+          limit: TOP_MP_COUNT,
+          direction,
+          requireFullDataBasis: direction === "asc",
+        },
   )
 
   return (
@@ -266,6 +283,9 @@ function ActivityBoard({
             />
           ))}
         </div>
+      )}
+      {basisKey !== undefined && (
+        <p className="pt-2 text-muted-foreground text-xs leading-relaxed">{t(basisKey)}</p>
       )}
       {caveatKey !== undefined && (
         // Beside the number rather than behind a link, matching how every
@@ -325,6 +345,7 @@ export function BottomMPs({
       titleKey="home.bottomMPsTitle"
       subtitleKey="home.bottomMPsSubtitle"
       caveatKey="home.bottomMPsCaveat"
+      basisKey="home.bottomMPsBasis"
       level={level}
     />
   )
