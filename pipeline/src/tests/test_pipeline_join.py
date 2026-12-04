@@ -19,6 +19,7 @@ from bundestrack.api.protocols import ProtocolClient
 from bundestrack.api.stammdaten import StammdatenClient
 from bundestrack.api.votes import parse_sheet
 from bundestrack.models.dip import Person
+from bundestrack.models.votes import Vote, VoteRecord
 from bundestrack.pipeline.join import (
     MPResolver,
     Quarantine,
@@ -435,3 +436,123 @@ def test_the_summary_names_the_denominator_as_well_as_the_gaps(resolver) -> None
     assert "1 on the roster" in report.summary()
     assert "1 missing from it" in report.summary()
     assert "1 with no id to join on" in report.summary()
+
+
+# --- ENG-309: rows the roster cannot vouch for --------------------------------
+#
+# Ballot 21/113/1 (2026-11-27, Haushaltsgesetz 2027) prints 630 rows; Convex held
+# 624. The six missing rows, as printed on the official sheet, split into two
+# classes against the 2026-04-29 Stammdaten dump (`<VERSION>1777449783`):
+#
+# - in the dump with a WP20 mandate only: Michael Breilmann, Katrin Zschau;
+# - not in the dump at all: Stefan Glaser, Christoph Naser, Felix Winter
+#   (`Bezeichnung` "Dr. Felix Winter"), Jan Krampe.
+#
+# The second class was already quarantined. The first was not: it resolved via
+# the unscoped fallback, was posted, and `upsertVoteRecords` dropped it because
+# there is no WP21 mandate row to attach it to — a silent loss on every ballot.
+
+
+def _record(nachname: str, vorname: str, fraktion: str, vote: str = "yes") -> VoteRecord:
+    return VoteRecord(
+        wahlperiode=21,
+        sitzungnr=113,
+        abstimmnr=1,
+        fraktion=fraktion,
+        name=nachname,
+        vorname=vorname,
+        vote=Vote(vote),
+    )
+
+
+@pytest.fixture
+def lagging_resolver(dump) -> MPResolver:
+    """The fixture dump plus the two members it records with WP20 only."""
+    from bundestrack.models.stammdaten import MP, Mandate, MPName, StammdatenDump
+
+    lagging = [
+        MP(
+            id="11005032",
+            names=[MPName(nachname="Breilmann", vorname="Michael")],
+            mandates=[Mandate(wahlperiode=20)],
+        ),
+        MP(
+            id="11005268",
+            names=[MPName(nachname="Zschau", vorname="Katrin")],
+            mandates=[Mandate(wahlperiode=20)],
+        ),
+    ]
+    return MPResolver(StammdatenDump(mps=[*dump.mps, *lagging]), 21)
+
+
+@pytest.mark.parametrize(
+    ("nachname", "vorname", "fraktion"),
+    [("Breilmann", "Michael", "CDU/CSU"), ("Zschau", "Katrin", "SPD")],
+)
+def test_a_member_with_no_mandate_in_this_period_is_quarantined_not_posted(
+    lagging_resolver, nachname, vorname, fraktion
+) -> None:
+    """The silent class. Resolving these to `bt-…` handed Convex an id with no
+    WP21 mandate row, which `upsertVoteRecords` skips without error — so the
+    row was neither stored nor quarantined, and no later sync could recover it.
+    """
+    record = _record(nachname, vorname, fraktion)
+
+    assert lagging_resolver.resolve_vote_record(record) is None
+
+    (entry,) = lagging_resolver.quarantine.for_source("vote-sheet")
+    assert entry.reason == "no-mandate"
+    assert entry.candidates == [{"Breilmann": "11005032", "Zschau": "11005268"}[nachname]]
+    assert entry.context == "WP21 sitting 113 ballot 1"
+
+
+@pytest.mark.parametrize(
+    ("nachname", "vorname", "fraktion"),
+    [
+        ("Glaser", "Stefan", "CDU/CSU"),
+        ("Naser", "Christoph", "CDU/CSU"),
+        ("Winter", "Felix", "BÜ90/GR"),
+        ("Krampe", "Jan", "Die Linke"),
+    ],
+)
+def test_a_successor_absent_from_the_dump_is_quarantined_as_unmatched(
+    lagging_resolver, nachname, vorname, fraktion
+) -> None:
+    record = _record(nachname, vorname, fraktion)
+
+    assert lagging_resolver.resolve_vote_record(record) is None
+
+    (entry,) = lagging_resolver.quarantine.for_source("vote-sheet")
+    assert entry.reason == "unmatched"
+    assert entry.candidates == []
+
+
+def test_a_no_mandate_entry_stays_quarantined_until_the_dump_records_the_mandate(
+    dump, lagging_resolver
+) -> None:
+    """`clear_resolved` must not release an entry the roster still cannot hold:
+    doing so is what would make the next sync drop the row again, silently."""
+    lagging_resolver.resolve_vote_record(_record("Breilmann", "Michael", "CDU/CSU"))
+    quarantine = lagging_resolver.quarantine
+
+    assert quarantine.clear_resolved(lagging_resolver) == []
+    assert len(quarantine) == 1
+
+    from bundestrack.models.stammdaten import MP, Mandate, MPName, StammdatenDump
+
+    caught_up = MPResolver(
+        StammdatenDump(
+            mps=[
+                *dump.mps,
+                MP(
+                    id="11005032",
+                    names=[MPName(nachname="Breilmann", vorname="Michael")],
+                    mandates=[Mandate(wahlperiode=20), Mandate(wahlperiode=21)],
+                ),
+            ]
+        ),
+        21,
+    )
+    (recovered,) = quarantine.clear_resolved(caught_up)
+    assert recovered.nachname == "Breilmann"
+    assert caught_up.resolve_printed_name("Breilmann", "Michael") == "bt-11005032"

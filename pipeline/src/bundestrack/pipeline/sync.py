@@ -371,6 +371,16 @@ class Pipeline:
             stage.notes.append(
                 f"Stammdaten version {self.state.stammdaten_version or '(none)'} → {dump.version}"
             )
+            if self.state.stammdaten_version is not None:
+                # A new dump can add a WP mandate for a member whose earlier
+                # vote rows were resolved stale and silently dropped by Convex
+                # before ENG-309 — rows that were never quarantined, so no
+                # quarantine entry recovers to say so. A new dump is rare
+                # (months apart), and a re-walk is ~one sheet per ballot.
+                self.state.owe_vote_rewalk(self.wahlperiode)
+                stage.notes.append(
+                    "New Stammdaten — the votes stage re-walks every ballot of the period"
+                )
         self.state.stammdaten_version = dump.version
 
         resolver = MPResolver(dump, self.wahlperiode, quarantine=self.state.quarantine)
@@ -383,6 +393,14 @@ class Pipeline:
         if recovered:
             stage.notes.append(
                 f"{len(recovered)} previously unresolved names now match the roster (§7.3)"
+            )
+        if any(entry.source == "vote-sheet" for entry in recovered):
+            # Recorded in the state, which is saved before the entry's removal
+            # can be: the votes stage may fail, be killed, or not run at all.
+            self.state.owe_vote_rewalk(self.wahlperiode)
+            stage.notes.append(
+                "A recovered name was quarantined from a vote sheet — the votes stage "
+                "re-walks every ballot of the period to post the rows it dropped"
             )
 
         payloads = transform.roster_payloads(resolver)
@@ -1069,6 +1087,18 @@ class Pipeline:
         """
         stage = report.stage("votes")
         resolver = self._require_resolver()
+        rewalk = self.state.vote_rewalk_owed(self.wahlperiode)
+        if incremental and rewalk:
+            # A quarantined vote-sheet name resolves now, or the dump changed
+            # (see `load_roster`). Its rows are in ballots already stored, which
+            # both early stops below — known URL, known key — would never reach
+            # (ENG-309). The cost is a download of every sheet in the period.
+            stage.notes.append(
+                "A re-walk is owed (recovered name or new Stammdaten) — walking every "
+                "ballot of the period"
+            )
+            incremental = False
+        fetch_failures = 0
         sheets = BatchResult("ballots")
         records = BatchResult("vote records")
         events = BatchResult("feed events")
@@ -1121,6 +1151,7 @@ class Pipeline:
                 sheet = self.votes.fetch_sheet(link)
             except BundestagAPIError as error:
                 stage.notes.append(f"{link.title}: {error}")
+                fetch_failures += 1
                 continue
             if sheet.wahlperiode != self.wahlperiode:
                 continue
@@ -1145,9 +1176,35 @@ class Pipeline:
             seen_keys.add(key)
             self.state.record_ballot(self.wahlperiode, key)
 
+        if rewalk and not incremental:
+            # Reached only when the walk ran to the end of the listing: a
+            # non-incremental walk has no early stop, and an exception leaves
+            # the marker for the next run. A sheet that failed to download may
+            # be the one holding the recovered rows, so that keeps it too.
+            if fetch_failures:
+                stage.notes.append(
+                    f"{fetch_failures} sheet(s) failed to download — the re-walk stays owed"
+                )
+            else:
+                self.state.settle_vote_rewalk(self.wahlperiode)
         stage.result = records
         stage.notes.append(str(sheets))
         stage.notes.append(str(events))
+        if records.skipped:
+            # The visible half of the quarantine: these rows are printed on a
+            # published sheet and are not in Convex, so the ballot page will
+            # show fewer member rows than the official tally (ENG-309).
+            held = sorted(
+                {
+                    f"{entry.vorname} {entry.nachname} ({entry.reason})"
+                    for entry in self.state.quarantine.for_source("vote-sheet")
+                    if entry.wahlperiode == self.wahlperiode
+                }
+            )
+            stage.notes.append(
+                f"{records.skipped} vote rows resolve to no WP{self.wahlperiode} mandate and "
+                f"were quarantined, not posted (§7.3): {', '.join(held)}"
+            )
         if replaced:
             stage.notes.append(
                 f"{len(replaced)} ballot(s) re-published under a new URL and re-ingested: "
@@ -1219,9 +1276,10 @@ class Pipeline:
                 )
             )
         )
-        records.merge(
-            self.loader.upsert_vote_records(transform.vote_record_payloads(sheet, resolver))
-        )
+        payload = transform.vote_record_payloads(sheet, resolver)
+        posted = self.loader.upsert_vote_records(payload)
+        posted.skipped += len(sheet.records) - len(payload["records"])
+        records.merge(posted)
         events.merge(
             self.loader.add_activity_events(
                 transform.vote_event_payloads(sheet, resolver, title=title)
