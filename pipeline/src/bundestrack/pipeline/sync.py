@@ -468,7 +468,23 @@ class Pipeline:
         resolver = self._require_resolver()
         roster_size = len(resolver.internal_ids())
 
-        profiles = list(self.profiles.iter_profiles())
+        # A listing that fails or reads as empty must not end the stage: the
+        # occupation half below does not depend on it, and the roster post
+        # omits the portrait columns of MPs with no portrait this run, so the
+        # stored ones survive (`transform.mp_payload`). It fails the stage at
+        # the end instead, so the run reports degraded rather than a quiet
+        # "0 listed MPs" (ENG-327). Entries read before a failure are kept.
+        profiles: list[MPProfileLink] = []
+        listing_error: str | None = None
+        try:
+            for listed in self.profiles.iter_profiles():
+                profiles.append(listed)
+        except BundestagAPIError as error:
+            logger.warning("MP listing failed: %s", error)
+            listing_error = (
+                f"MP portrait listing failed after {len(profiles)} MPs, "
+                f"stored portraits kept: {error}"
+            )
         matched, unmatched = transform.portrait_enrichment(profiles, resolver)
         resolver.attach_enrichment(matched)
         with_portrait = sum(1 for entry in matched if entry.portrait)
@@ -516,6 +532,8 @@ class Pipeline:
                 f"{len(unenriched)} of {roster_size} roster MPs have no enrichment at all — "
                 "they retry on the next sync (§7.3)"
             )
+        if listing_error:
+            stage.error = listing_error
 
     def _reconcile_mandates(
         self, resolver: MPResolver, politician_rows: Sequence[dict[str, Any]]
