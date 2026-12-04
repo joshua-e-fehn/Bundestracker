@@ -67,6 +67,7 @@ from bundestrack.models.enrichment import MPEnrichment
 from bundestrack.models.stammdaten import (
     MP,
     NameIndex,
+    NameMatch,
     StammdatenDump,
     fold_name,
 )
@@ -112,11 +113,13 @@ class QuarantinedName(BaseModel):
     wahlperiode: int
     #: Free-text context: the ballot key, the DIP person id, the sitting.
     context: str | None = None
-    #: `unmatched` or `ambiguous`. An ambiguous name is a different problem —
-    #: the roster has the MP twice over, not zero times — and needs a
+    #: `unmatched`, `no-mandate` or `ambiguous` — see
+    #: `MPResolver._quarantine_name`. An ambiguous name is a different problem
+    #: — the roster has the MP twice over, not zero times — and needs a
     #: tie-breaker rather than a fresher dump.
     reason: str = "unmatched"
-    #: Populated for `ambiguous`, so a human can see which MPs collided.
+    #: Populated for `ambiguous` (which MPs collided) and `no-mandate` (the
+    #: Stammdaten id that lacks this period's mandate).
     candidates: list[str] = Field(default_factory=list)
 
     @property
@@ -147,10 +150,16 @@ class Quarantine(BaseModel):
         """Drop entries the current roster can now resolve, and report them.
 
         Called at the start of a sync, after the roster has been re-read: an
-        entry that resolves now was a staleness artefact and the row behind it
-        will be re-posted by this run. Returning the cleared entries rather
-        than only removing them lets the caller log what the fresher dump
-        fixed, which is the evidence that quarantining was worth doing.
+        entry that resolves now was a staleness artefact. "Resolves" means *on
+        this period's roster* (`resolve_printed_name`), so a `no-mandate` entry
+        stays until the dump records the mandate. The rows behind a recovered
+        `vote-sheet` entry sit in ballots already ingested, which an
+        incremental sync would never revisit — so when this returns any, the
+        caller records `SyncState.owe_vote_rewalk` *before* the state is saved,
+        and `Pipeline.load_votes` re-walks the period until one walk completes
+        (ENG-309). Returning the cleared entries rather than only removing
+        them lets the caller log what the fresher dump fixed, which is the
+        evidence that quarantining was worth doing.
         """
         resolved: list[QuarantinedName] = []
         remaining: list[QuarantinedName] = []
@@ -319,7 +328,7 @@ class MPResolver:
         particle: str | None = None,
         wahlperiode: int | None = None,
     ) -> str | None:
-        """A printed name → an internal id, or None (§7.1).
+        """A printed name → an internal id **on this period's roster**, or None (§7.1).
 
         The vote sheets' join, and the one measured at 628/630. `particle` is
         the sheet's `Titel` column, which holds `von`/`van`/`Frhr. von` rather
@@ -328,27 +337,85 @@ class MPResolver:
         None covers *ambiguous* as well as *unmatched*, because a wrong MP is
         worse than a gap: it files a real vote under someone who did not cast
         it, and nothing downstream can detect that.
+
+        ⚠ None also covers a **stale** match — a human the dump knows, but
+        without a mandate in this period (§7.3, Michael Breilmann). This used
+        to resolve, on the reasoning that it is still the right person. It is,
+        but every Convex ingestion mutation looks the id up by `(internalId,
+        wahlperiode)` and `upsertVoteRecords` *skips* a row with no mandate
+        rather than failing — so the vote was posted, discarded server-side,
+        and never quarantined. ENG-309 measured it: Breilmann and Katrin Zschau
+        (both WP20-only in the 2026-04-29 dump) were missing from every WP21
+        ballot since they joined, with nothing in any log or quarantine.
+        Returning None routes the row to the quarantine, where `clear_resolved`
+        retries it once the dump records the mandate.
         """
+        match = self._match(nachname, vorname, particle, wahlperiode)
+        if match is None or match.id is None or match.stale:
+            return None
+        return internal_id(match.id)
+
+    def _match(
+        self,
+        nachname: str,
+        vorname: str,
+        particle: str | None,
+        wahlperiode: int | None,
+    ) -> NameMatch | None:
+        """The raw name-index answer, or None for a period this index is not for."""
         period = self.wahlperiode if wahlperiode is None else wahlperiode
         if period != self.wahlperiode:
             # The index is built for one period and its unscoped fallback is
-            # what recovers a stale record. Answering for a different period
+            # what recognises a stale record. Answering for a different period
             # would silently use the wrong scope.
             return None
-        match = self._names.resolve(nachname, vorname, particle)
-        if match.id is None:
-            return None
-        if match.stale:
-            # The MP exists but this mandate is not in the snapshot (§7.3,
-            # Michael Breilmann). Still the right human, so it resolves — and
-            # is logged, because it means the dump is behind.
-            logger.info(
-                "Resolved %s %s from outside WP%d — the Stammdaten snapshot is stale (§7.3)",
-                vorname,
-                nachname,
-                self.wahlperiode,
+        return self._names.resolve(nachname, vorname, particle)
+
+    def _quarantine_name(
+        self,
+        source: str,
+        nachname: str,
+        vorname: str,
+        particle: str | None,
+        wahlperiode: int,
+        context: str | None,
+    ) -> None:
+        """Hold an unresolved printed name, labelled with *why* it did not resolve.
+
+        Three reasons, because each has a different fix:
+
+        - `ambiguous` — several roster MPs share the name; needs a tie-breaker.
+        - `no-mandate` — the dump knows the human but not this period's
+          mandate (a successor the snapshot lags on); `candidates` names the id
+          it will resolve to once the dump catches up.
+        - `unmatched` — the dump does not know the human at all.
+        """
+        candidates = self._names.candidates(nachname, vorname, particle)
+        reason = "ambiguous" if candidates else "unmatched"
+        if not candidates:
+            match = self._match(nachname, vorname, particle, wahlperiode)
+            if match is not None and match.stale and match.id is not None:
+                logger.info(
+                    "%s %s is in the Stammdaten dump without a WP%d mandate — "
+                    "quarantined until the snapshot catches up (§7.3)",
+                    vorname,
+                    nachname,
+                    self.wahlperiode,
+                )
+                reason = "no-mandate"
+                candidates = {match.id}
+        self.quarantine.add(
+            QuarantinedName(
+                source=source,
+                nachname=nachname,
+                vorname=vorname,
+                particle=particle,
+                wahlperiode=wahlperiode,
+                context=context,
+                reason=reason,
+                candidates=sorted(candidates),
             )
-        return internal_id(match.id)
+        )
 
     def resolve_vote_record(self, record: VoteRecord) -> str | None:
         """One vote-sheet row → an internal id, quarantining a miss.
@@ -361,20 +428,13 @@ class MPResolver:
         internal = self.resolve_printed_name(record.name, record.vorname, record.titel)
         if internal is not None:
             return internal
-        candidates = self._names.candidates(record.name, record.vorname, record.titel)
-        self.quarantine.add(
-            QuarantinedName(
-                source="vote-sheet",
-                nachname=record.name,
-                vorname=record.vorname,
-                particle=record.titel,
-                wahlperiode=record.wahlperiode,
-                context=(
-                    f"WP{record.wahlperiode} sitting {record.sitzungnr} ballot {record.abstimmnr}"
-                ),
-                reason="ambiguous" if candidates else "unmatched",
-                candidates=sorted(candidates),
-            )
+        self._quarantine_name(
+            "vote-sheet",
+            record.name,
+            record.vorname,
+            record.titel,
+            record.wahlperiode,
+            f"WP{record.wahlperiode} sitting {record.sitzungnr} ballot {record.abstimmnr}",
         )
         return None
 
@@ -403,19 +463,7 @@ class MPResolver:
         internal = self.resolve_printed_name(nachname, vorname, particle)
         if internal is not None:
             return internal
-        candidates = self._names.candidates(nachname, vorname, particle)
-        self.quarantine.add(
-            QuarantinedName(
-                source="mp-listing",
-                nachname=nachname,
-                vorname=vorname,
-                particle=particle,
-                wahlperiode=self.wahlperiode,
-                context=context,
-                reason="ambiguous" if candidates else "unmatched",
-                candidates=sorted(candidates),
-            )
-        )
+        self._quarantine_name("mp-listing", nachname, vorname, particle, self.wahlperiode, context)
         return None
 
     def link_dip_persons(self, persons: Iterable[Person]) -> DIPLinkReport:

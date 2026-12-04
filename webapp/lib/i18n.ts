@@ -1015,6 +1015,13 @@ const de = {
   // fact about the source document, and picking one number over the other
   // would hide it.
   "votes.tallyMismatch": "Die veröffentlichten Summen weichen von den gezählten Stimmen ab.",
+  // The common case of a mismatch (ENG-309): rows printed on the official
+  // sheet that name no member of this period's roster yet — almost always
+  // successors the Bundestag's MdB-Stammdaten has not recorded. The official
+  // totals are right; only the per-member list below is short, and saying so
+  // stops a reader concluding the Bundestag's own figures are wrong.
+  "votes.tallyMissingMembers":
+    "{count} Abgeordnete der offiziellen Liste sind hier noch nicht zugeordnet — meist Nachrückerinnen und Nachrücker, die in den Stammdaten des Bundestages noch fehlen. Die Gesamtzahlen oben sind die offiziellen; nur die Liste der einzelnen Stimmen unten ist unvollständig.",
   "votes.tallyPublished": "veröffentlicht",
   "votes.tallyCounted": "gezählt",
   "votes.turnout": "Beteiligung",
@@ -3042,6 +3049,8 @@ const en: Dictionary = {
   "votes.backToList": "Back to votes",
   "votes.notFound": "This vote does not exist, or has not been loaded yet.",
   "votes.tallyMismatch": "The published totals differ from the counted votes.",
+  "votes.tallyMissingMembers":
+    "{count} members on the official list are not yet matched here — usually successors the Bundestag's master data does not list yet. The totals above are the official ones; only the per-member list below is incomplete.",
   "votes.tallyPublished": "published",
   "votes.tallyCounted": "counted",
   "votes.turnout": "Turnout",

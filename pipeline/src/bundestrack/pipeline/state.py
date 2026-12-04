@@ -148,6 +148,16 @@ class SyncState(BaseModel):
     #: (§4.1), so an incremental run cannot ask the server for new ballots — it
     #: pages from the newest and stops at the first one in here.
     ingested_ballot_keys: dict[str, list[str]] = Field(default_factory=dict)
+    #: Periods whose ballots must all be re-walked by the next votes stage,
+    #: because a name that was quarantined from a vote sheet (or may have been
+    #: resolved stale) now resolves, and its rows sit in ballots already stored
+    #: — which the incremental walk never revisits (ENG-309). Persisted, not a
+    #: run-local flag: the roster stage clears the quarantine entry and the
+    #: state is saved whatever the votes stage did, so a votes stage that
+    #: failed, a run killed mid-walk, or a command that never runs the votes
+    #: stage would otherwise spend the recovery and lose the rows for good.
+    #: Cleared only by `settle_vote_rewalk`, after a complete walk.
+    vote_rewalk_periods: list[int] = Field(default_factory=list)
     #: `<wahlperiode>:<internal id>` → when that mandate's contact block was
     #: last fetched, ISO 8601. The gate on a ~280 KB-per-MP re-read — see
     #: `CONTACT_TTL`.
@@ -465,6 +475,17 @@ class SyncState(BaseModel):
         keys = self.ingested_ballot_keys.setdefault(str(wahlperiode), [])
         if key not in keys:
             keys.append(key)
+
+    def owe_vote_rewalk(self, wahlperiode: int) -> None:
+        if wahlperiode not in self.vote_rewalk_periods:
+            self.vote_rewalk_periods.append(wahlperiode)
+
+    def vote_rewalk_owed(self, wahlperiode: int) -> bool:
+        return wahlperiode in self.vote_rewalk_periods
+
+    def settle_vote_rewalk(self, wahlperiode: int) -> None:
+        if wahlperiode in self.vote_rewalk_periods:
+            self.vote_rewalk_periods.remove(wahlperiode)
 
     def finish(self) -> None:
         self.last_run = datetime.now(UTC).isoformat()
