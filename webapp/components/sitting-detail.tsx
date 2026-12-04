@@ -312,7 +312,7 @@ function BallotsSection({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground text-xs">
-                    <VoteOutcomeBadge result={sheet.result} locale={locale} />
+                    <VoteOutcomeBadge result={sheet.result} date={sheet.date} locale={locale} />
                     <span className="tabular-nums">{formatDate(sheet.date, locale)}</span>
                   </div>
                 </li>

@@ -106,6 +106,17 @@ export function Seating({ wahlperiode }: { wahlperiode: number }) {
         <p className="text-muted-foreground text-sm tabular-nums">
           {t("seating.seatCount", { count: formatCount(rows.length, locale) })}
         </p>
+        {/* Which seats these are — the occupied ones today, or a closed period
+            at its fullest — and where the members who left can still be found.
+            `generateSeating` seats `sittingMandates` (lib/tenure.ts); this is
+            that rule in words (ENG-305). Full width so it wraps under both. */}
+        <p className="w-full text-muted-foreground text-xs">
+          {t(
+            isCurrentPeriod(wahlperiode, current)
+              ? "seating.basis.current"
+              : "seating.basis.closed",
+          )}
+        </p>
       </div>
 
       <SeatingMap seats={rows} mode={mode} wahlperiode={wahlperiode} />

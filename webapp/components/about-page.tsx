@@ -9,7 +9,13 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { formatNumber } from "@/lib/bundestag"
 import type { TranslationKey } from "@/lib/i18n"
-import { ABGEORDNETENWATCH_URL, BUNDESTAG_OPEN_DATA_URL, DIP_URL, REPO_URL } from "@/lib/links"
+import {
+  ABGEORDNETENWATCH_URL,
+  BUNDESTAG_OPEN_DATA_URL,
+  BUNDESTAG_PICTURE_TERMS_URL,
+  DIP_URL,
+  REPO_URL,
+} from "@/lib/links"
 import { DEFAULT_WEIGHTS, SCORE_COMPONENTS, type ScoreComponent } from "@/lib/scoring"
 import { cn } from "@/lib/utils"
 
@@ -211,6 +217,7 @@ const SECTIONS: ReadonlyArray<{ id: string; titleKey: TranslationKey }> = [
   { id: "limits", titleKey: "about.limits.title" },
   { id: "sources", titleKey: "about.sources.title" },
   { id: "coverage", titleKey: "about.coverage.title" },
+  { id: "matching", titleKey: "about.matching.title" },
   { id: "dissent", titleKey: "about.dissent.title" },
   { id: "principles", titleKey: "about.principles.title" },
   { id: "privacy", titleKey: "about.privacy.title" },
@@ -229,8 +236,8 @@ function Contents() {
       >
         {t("about.contents")}
       </h2>
-      {/* A wrapping row rather than a stacked list: seven short labels are a
-          strip on a laptop and three lines on a phone, where a `<ul>` of seven
+      {/* A wrapping row rather than a stacked list: eight short labels are a
+          strip on a laptop and three lines on a phone, where a `<ul>` of eight
           rows would push the page's first real sentence below the fold. */}
       <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
         {SECTIONS.map(({ id, titleKey }, index) => (
@@ -436,6 +443,16 @@ function DataSources() {
         <ExternalLink href={ABGEORDNETENWATCH_URL}>{t("about.sources.awLink")}</ExternalLink>
       </p>
 
+      {/* The portraits are the one thing on the site that is not open data:
+          they are hotlinked under the Bilddatenbank terms, whose §4 asks for
+          the credit that components/mp-photo.tsx prints. */}
+      <Prose>{t("about.sources.portraits")}</Prose>
+      <p className="text-sm">
+        <ExternalLink href={BUNDESTAG_PICTURE_TERMS_URL}>
+          {t("about.sources.portraitsLink")}
+        </ExternalLink>
+      </p>
+
       {/* §10 of docs/api-research.md requires both halves: name the source, and
           do not imply endorsement. `footer.disclaimer` says the second on every
           page; this says both in the section where the sources are listed. */}
@@ -521,7 +538,75 @@ function Coverage() {
   )
 }
 
-// --- 5. dissent ------------------------------------------------------------
+// --- 5. matching and its limits -------------------------------------------
+
+/**
+ * How each kind of record reaches a member, one row per join. The order is the
+ * join's reliability, strongest first: an id carried on the record, an id
+ * shared between two sources, then a name. See the header of
+ * pipeline/src/bundestrack/pipeline/join.py, which this table restates for a
+ * reader.
+ */
+const MATCHING: ReadonlyArray<{ nameKey: TranslationKey; howKey: TranslationKey }> = [
+  { nameKey: "about.matching.dip.name", howKey: "about.matching.dip.how" },
+  { nameKey: "about.matching.speeches.name", howKey: "about.matching.speeches.how" },
+  { nameKey: "about.matching.votes.name", howKey: "about.matching.votes.how" },
+  { nameKey: "about.matching.committees.name", howKey: "about.matching.committees.how" },
+]
+
+/**
+ * What is matched how, and what happens to a record that is not.
+ *
+ * No counts. The link rate changes with every sync — a Stammdaten refresh
+ * resolves names the last one could not — and there is no public query that
+ * reports it, so any figure written here would be stale by the next run. The
+ * claim that does not go stale is the rule: unmatched records are attributed to
+ * nobody, rather than counted as somebody's zero.
+ *
+ * The time boundaries are summarised in one sentence and linked, not repeated
+ * as a table: the section above is the table, and two copies would drift.
+ */
+function Matching() {
+  const { t } = useLocale()
+
+  return (
+    <Section id="matching" titleKey="about.matching.title">
+      <Prose>{t("about.matching.body")}</Prose>
+
+      <div className="hidden gap-x-6 border-border/60 border-b pb-2 font-medium text-muted-foreground text-xs sm:grid sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+        <span>{t("about.matching.column.data")}</span>
+        <span>{t("about.matching.column.how")}</span>
+      </div>
+
+      <DefinitionList className="border-t-0">
+        {MATCHING.map(({ nameKey, howKey }) => (
+          <Definition key={nameKey} term={t(nameKey)}>
+            {t(howKey)}
+          </Definition>
+        ))}
+      </DefinitionList>
+
+      <Point titleKey="about.matching.unmatchedTitle" bodyKey="about.matching.unmatched" />
+
+      <Prose>
+        {t("about.matching.boundaries")}{" "}
+        <a
+          href="#coverage"
+          className="rounded-md underline decoration-border underline-offset-4 outline-none transition-colors hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {t("about.matching.boundariesLink")}
+        </a>
+      </Prose>
+
+      {/* Reused verbatim from the referral panel on /motions: the one
+          committee-shaped record DIP publishes names a committee and a
+          document, never a member. */}
+      <CaveatNote>{t("referrals.caveat")}</CaveatNote>
+    </Section>
+  )
+}
+
+// --- 6. dissent ------------------------------------------------------------
 
 /** The four things a dissent count must not be read as. Each is a case
  * convex/votes.ts `isRebel` explicitly excludes — this list is that function's
@@ -595,7 +680,7 @@ function Dissent() {
   )
 }
 
-// --- 6. principles ---------------------------------------------------------
+// --- 7. principles ---------------------------------------------------------
 
 const PRINCIPLES: ReadonlyArray<{ titleKey: TranslationKey; bodyKey: TranslationKey }> = [
   { titleKey: "about.principles.record.title", bodyKey: "about.principles.record.body" },
@@ -625,7 +710,7 @@ function Principles() {
   )
 }
 
-// --- 7. privacy ------------------------------------------------------------
+// --- 8. privacy ------------------------------------------------------------
 
 const PRIVACY: ReadonlyArray<{ titleKey: TranslationKey; bodyKey: TranslationKey }> = [
   { titleKey: "about.privacy.noTracking.title", bodyKey: "about.privacy.noTracking.body" },
@@ -681,6 +766,7 @@ export function AboutPage() {
       <WhatItMisses />
       <DataSources />
       <Coverage />
+      <Matching />
       <Dissent />
       <Principles />
       <Privacy />

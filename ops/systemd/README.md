@@ -62,6 +62,10 @@ systemctl list-timers bundestrack-daily-sync.timer
 The unit files are read from the main checkout at install time only; editing
 them there changes nothing until they are re-installed.
 
+The pinned commit is the third part of the release triple that
+`scripts/deploy-prod.sh` records. See `docs/operations/release-and-rollback.md`
+for when to move it along with a frontend or backend release.
+
 ## Operate
 
 ```bash

@@ -54,15 +54,16 @@ const voteSheetDoc = v.object({
   id: v.id("voteSheets"),
   ...voteSheetInput,
   dipVorgangId: v.union(v.null(), v.string()),
+  resultNote: v.union(v.null(), v.string()),
   createdAt: v.number(),
 })
 
-/** Drops the system fields and fills in the read shape's one total column —
- * see `voteSheetDoc` on why `dipVorgangId` is nullable here but optional in
- * storage. */
+/** Drops the system fields and fills in the read shape's total columns — see
+ * `voteSheetDoc` on why `dipVorgangId` and `resultNote` are nullable here but
+ * optional in storage. */
 function toVoteSheetDoc(row: Doc<"voteSheets">) {
   const doc = withId<"voteSheets">(row)
-  return { ...doc, dipVorgangId: doc.dipVorgangId ?? null }
+  return { ...doc, dipVorgangId: doc.dipVorgangId ?? null, resultNote: doc.resultNote ?? null }
 }
 
 /** A vote record joined to the voter. The name is denormalised into the
@@ -136,12 +137,55 @@ async function findSheet(
 
 // --- ingestion ------------------------------------------------------------
 
+/** What the pipeline posts for one ballot. `result` is optional *on the wire*
+ * (ENG-303): the pipeline omits it when this run did not resolve the ballot's
+ * DIP outcome, which must mean "unknown", not "none". Storage keeps it
+ * required — see `sheetWriteFields`. */
+const voteSheetUpsertArgs = { ...voteSheetInput, result: v.optional(v.string()) }
+
+const voteSheetUpsert = v.object(voteSheetUpsertArgs)
+type VoteSheetUpsert = Infer<typeof voteSheetUpsert>
+
+/**
+ * The fields one ballot upsert writes, given the row it lands on (if any).
+ *
+ * The outcome is the one column a later run can know *less* about than an
+ * earlier one: an incremental sync's referral window moves on, and a ballot it
+ * re-posts may no longer have a DIP match. So:
+ *
+ * - **absent or blank `result` never overwrites a stored outcome.** The pair
+ *   (`result`, `resultNote`) is dropped from the patch and the stored values
+ *   survive. A blank is treated like absent rather than trusted, because the
+ *   pipeline shipped `""` on every post before ENG-303 — an un-upgraded runner
+ *   must not be able to erase what the backfill attached.
+ * - **a new row with no outcome stores `""`**, which the schema requires and the
+ *   frontend renders as pending or "not published" depending on the date.
+ * - **a non-blank `result` is written as sent**, together with its note, so a
+ *   corrected tenor does not keep the previous one's remark.
+ *
+ * Pure, so the no-blanking guarantee is testable without a database.
+ */
+export function sheetWriteFields(
+  existing: Pick<Doc<"voteSheets">, "result"> | null,
+  args: VoteSheetUpsert,
+): Omit<VoteSheetUpsert, "result"> & { result?: string } {
+  const { result, resultNote, ...rest } = args
+  if (result !== undefined && result.trim() !== "") {
+    return { ...rest, result, resultNote: resultNote ?? null }
+  }
+  if (existing === null) return { ...rest, result: "" }
+  return rest
+}
+
 export const upsertVoteSheet = internalMutation({
-  args: voteSheetInput,
+  args: voteSheetUpsertArgs,
   returns: v.object({ id: v.id("voteSheets"), created: v.boolean() }),
   handler: async (ctx, args) => {
     const existing = await findSheet(ctx, args.wahlperiode, args.sitzungnr, args.abstimmnr)
-    return await upsertRow(ctx, "voteSheets", existing, args, Date.now())
+    // The cast restates what `sheetWriteFields` guarantees: `result` is present
+    // whenever `existing` is null, which is the only case `insert` needs it.
+    const fields = sheetWriteFields(existing, args) as Parameters<typeof upsertRow<"voteSheets">>[3]
+    return await upsertRow(ctx, "voteSheets", existing, fields, Date.now())
   },
 })
 
@@ -941,6 +985,8 @@ export type VorgangPageRow = {
   noCount: number
   abstainCount: number
   dipVorgangId?: string | null
+  /** Read only by the ENG-303 outcome backfill's `needsWork` predicate. */
+  result?: string
 }
 
 /** The `{sitzungnr, abstimmnr}` cursor the L3 read pages with. */
@@ -1006,16 +1052,21 @@ export function vorgangPageFetchSize(limit: number): number {
   return Math.max(limit * VORGANG_PAGE_OVER_FETCH, VORGANG_MIN_FETCH_SIZE) + 1
 }
 
-export function decideVorgangPage(
-  rows: VorgangPageRow[],
+export function decideVorgangPage<Row extends VorgangPageRow>(
+  rows: Row[],
   cursor: VorgangPageCursor | undefined,
   limit: number,
   fetchExhausted: boolean,
-): { sheets: VorgangPageRow[]; nextCursor: VorgangPageCursor | null; done: boolean } {
+  /** Which rows the page is *for*. Defaults to "no procedure yet" (L3); the
+   * ENG-303 outcome backfill pages the same way over "no outcome yet". The
+   * cursor rules above hold for any predicate — they only depend on which
+   * rows are filtered out, never on why. */
+  needsWork: (row: Row) => boolean = (row) => row.dipVorgangId == null,
+): { sheets: Row[]; nextCursor: VorgangPageCursor | null; done: boolean } {
   const startingSitting = cursor?.sitzungnr
   const startingAbstimm = cursor?.abstimmnr
   const filtered = rows.filter((row) => {
-    if (row.dipVorgangId != null) return false
+    if (!needsWork(row)) return false
     if (startingSitting !== undefined && row.sitzungnr === startingSitting) {
       // Strictly past the cursor within the boundary sitting; everything
       // else in later sittings passes unconditionally.
@@ -1250,6 +1301,163 @@ export const backfillVoteSheetVorgang = internalMutation({
     unknown: v.number(),
   }),
   handler: backfillVoteSheetVorgangHandler,
+})
+
+// --- the outcome backfill (ENG-303) ----------------------------------------
+
+/** A stored outcome counts as missing when it is blank — `""` is what every
+ * ballot was ingested with before ENG-303. */
+export function hasNoOutcome(row: { result?: string }): boolean {
+  return (row.result ?? "").trim() === ""
+}
+
+/** The `voteSheetsMissingResult` handler body, extracted for the same reason
+ * as `voteSheetsMissingVorgangHandler`: tests call it with a fake `ctx`. */
+export async function voteSheetsMissingResultHandler(
+  ctx: QueryCtx,
+  args: { wahlperiode: number; cursor?: VorgangPageCursor; limit?: number },
+): Promise<{
+  sheets: (Omit<VorgangPageRow, "result" | "dipVorgangId"> & { dipVorgangId: string | null })[]
+  nextCursor: VorgangPageCursor | null
+  done: boolean
+}> {
+  const limit = pageLimit(args.limit, 200)
+  const fetchSize = vorgangPageFetchSize(limit)
+
+  const rows = await ctx.db
+    .query("voteSheets")
+    .withIndex("by_wahlperiode_and_sitzungnr_and_abstimmnr", (chain) => {
+      const base = chain.eq("wahlperiode", args.wahlperiode)
+      // `.gte`, as in `voteSheetsMissingVorgangHandler` — the boundary
+      // sitting's tail stays in the scan.
+      if (!args.cursor) return base
+      return base.gte("sitzungnr", args.cursor.sitzungnr)
+    })
+    .take(fetchSize)
+
+  const decision = decideVorgangPage(
+    rows,
+    args.cursor,
+    limit,
+    rows.length >= fetchSize,
+    hasNoOutcome,
+  )
+  return {
+    sheets: decision.sheets.map((row) => ({
+      sitzungnr: row.sitzungnr,
+      abstimmnr: row.abstimmnr,
+      yesCount: row.yesCount,
+      noCount: row.noCount,
+      abstainCount: row.abstainCount,
+      // Sent so the pipeline can refuse an outcome whose procedure disagrees
+      // with the stored link — see `Pipeline.patch_vote_outcomes`.
+      dipVorgangId: row.dipVorgangId ?? null,
+    })),
+    nextCursor: decision.nextCursor,
+    done: decision.done,
+  }
+}
+
+/**
+ * Ballots in one period whose outcome is still empty — the read half of the
+ * ENG-303 backfill. Paged exactly like `voteSheetsMissingVorgang`.
+ */
+export const voteSheetsMissingResult = internalQuery({
+  args: {
+    wahlperiode: v.number(),
+    cursor: v.optional(v.object({ sitzungnr: v.number(), abstimmnr: v.number() })),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    sheets: v.array(
+      v.object({
+        sitzungnr: v.number(),
+        abstimmnr: v.number(),
+        yesCount: v.number(),
+        noCount: v.number(),
+        abstainCount: v.number(),
+        dipVorgangId: v.union(v.null(), v.string()),
+      }),
+    ),
+    nextCursor: v.union(v.null(), v.object({ sitzungnr: v.number(), abstimmnr: v.number() })),
+    done: v.boolean(),
+  }),
+  handler: voteSheetsMissingResultHandler,
+})
+
+/** What the outcome backfill does with one patch. Same four outcomes, and the
+ * same refusal to re-attribute, as `classifyVorgangPatch`: only an *empty*
+ * stored result is filled; a different non-empty one is a conflict. */
+export function classifyResultPatch(
+  existing: { result: string } | null,
+  incoming: string,
+): VorgangPatchOutcome {
+  if (existing === null) return "unknown"
+  if (hasNoOutcome(existing)) return "patched"
+  if (existing.result === incoming) return "unchanged"
+  return "conflict"
+}
+
+/** The `backfillVoteSheetResult` handler body — see `backfillVoteSheetVorgangHandler`. */
+export async function backfillVoteSheetResultHandler(
+  ctx: MutationCtx,
+  args: {
+    wahlperiode: number
+    patches: { sitzungnr: number; abstimmnr: number; result: string; resultNote: string | null }[]
+  },
+): Promise<{ patched: number; unchanged: number; conflicts: number; unknown: number }> {
+  assertBatchSize(args.patches.length, "vote-sheet result patches")
+  const counters = { patched: 0, unchanged: 0, conflict: 0, unknown: 0 }
+  for (const patch of args.patches) {
+    // A blank patch is not an outcome; refusing it here keeps the route
+    // incapable of blanking anything even if a caller sends one.
+    if (hasNoOutcome(patch)) {
+      counters.unknown++
+      continue
+    }
+    const sheet = await findSheet(ctx, args.wahlperiode, patch.sitzungnr, patch.abstimmnr)
+    const outcome = classifyResultPatch(sheet, patch.result)
+    if (outcome === "patched") {
+      // Non-null: "patched" implies a sheet — see `classifyResultPatch`.
+      await ctx.db.patch(sheet!._id, { result: patch.result, resultNote: patch.resultNote })
+    }
+    counters[outcome]++
+  }
+  return {
+    patched: counters.patched,
+    unchanged: counters.unchanged,
+    conflicts: counters.conflict,
+    unknown: counters.unknown,
+  }
+}
+
+/**
+ * Fill in DIP outcomes on ballots stored without one (ENG-303).
+ *
+ * The write half of the outcome backfill. Idempotent and non-destructive:
+ * only a blank `result` is written; a matching one is `unchanged`; a differing
+ * one is a `conflict` and is left as stored, because rewriting a published
+ * outcome is a migration and must be deliberate.
+ */
+export const backfillVoteSheetResult = internalMutation({
+  args: {
+    wahlperiode: v.number(),
+    patches: v.array(
+      v.object({
+        sitzungnr: v.number(),
+        abstimmnr: v.number(),
+        result: v.string(),
+        resultNote: v.union(v.null(), v.string()),
+      }),
+    ),
+  },
+  returns: v.object({
+    patched: v.number(),
+    unchanged: v.number(),
+    conflicts: v.number(),
+    unknown: v.number(),
+  }),
+  handler: backfillVoteSheetResultHandler,
 })
 
 // --- participation --------------------------------------------------------
@@ -1826,6 +2034,27 @@ export function dissentFlagsFor(
 }
 
 /**
+ * The ballot a URL segment names, or null when it names none.
+ *
+ * `normalizeId` first, so a string that is not a `voteSheets` id at all —
+ * malformed, mis-checksummed, or another table's — is null rather than a throw,
+ * the same answer as a valid id whose row does not exist. Both nulls then pass
+ * through `getVoteSheetById`'s wrong-deployment guard: an id minted by another
+ * deployment may not normalise here either, and that is exactly the case the
+ * guard exists to catch.
+ *
+ * Exported for convex/votes.test.ts, which drives it with a fake `ctx`.
+ */
+export async function loadVoteSheet(
+  ctx: QueryCtx,
+  rawId: string,
+): Promise<Doc<"voteSheets"> | null> {
+  const id = ctx.db.normalizeId("voteSheets", rawId)
+  if (id === null) return null
+  return await ctx.db.get(id)
+}
+
+/**
  * How many ballots a deployment must hold before `getVoteSheetById` will
  * describe an id it cannot find as "no such division".
  *
@@ -1854,9 +2083,17 @@ const MIN_REAL_CORPUS = 20
  * list that already holds the identity of each row should not make its detail
  * page re-derive a three-part key to look it up again.
  *
- * `ctx.db.get` returns null for a well-formed id that names no row; an id that
- * is not a `voteSheets` id at all throws, so the route validates before calling
- * — see `app/votes/[id]/page.tsx`.
+ * ## The argument is a string, not `v.id("voteSheets")`
+ *
+ * The id comes straight from a URL, and `v.id` rejects anything that is not a
+ * valid `voteSheets` id — a wrong checksum, another table's id, one character
+ * off — by failing the whole query with a bare "Server Error". The route cannot
+ * pre-empt that: a Convex id is opaque, so `/votes/kn747…cbX` (one character
+ * changed) passes any shape check and still 500'd (ENG-314). So the query takes
+ * the raw string and asks `ctx.db.normalizeId`, which returns null for every id
+ * that cannot name a row of this table; that null takes the same path as a
+ * well-formed id naming no row, and the route turns both into a 404. See
+ * `loadVoteSheet`.
  *
  * ## What it returns beyond the records
  *
@@ -1871,7 +2108,7 @@ const MIN_REAL_CORPUS = 20
  * keystroke.
  */
 export const getVoteSheetById = query({
-  args: { id: v.id("voteSheets") },
+  args: { id: v.string() },
   returns: v.union(
     v.null(),
     v.object({
@@ -1892,7 +2129,7 @@ export const getVoteSheetById = query({
     }),
   ),
   handler: async (ctx, args) => {
-    const sheet = await ctx.db.get(args.id)
+    const sheet = await loadVoteSheet(ctx, args.id)
     if (!sheet) {
       // "No such ballot" and "you are asking the wrong backend" are different
       // failures wearing the same `null`, and the route turns that null into

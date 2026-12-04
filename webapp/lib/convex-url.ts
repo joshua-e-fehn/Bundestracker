@@ -17,12 +17,13 @@
  * exist. The shell renders, the nav renders, nothing is logged, and the site
  * looks healthy while lying about the record.
  *
- * ⚠ The asymmetry that makes this invisible: an id that is *malformed*, or that
- * belongs to another table, makes `ctx.db.get` **throw**, which surfaces as an
- * error page. Only a well-formed id from a *different deployment of the same
- * schema* comes back as a quiet `null`. The failure mode is therefore silent
- * exactly in the case where the configuration is wrong, and loud in the cases
- * where it is right.
+ * ⚠ Every id that names nothing now comes back as the same quiet `null` —
+ * malformed, another table's, or a real one from a *different deployment of
+ * the same schema* — because `getVoteSheetById` resolves its argument with
+ * `normalizeId` so a mistyped URL is a 404 rather than a 500 (ENG-314). That
+ * makes a wrong deployment indistinguishable by id alone, which is why the
+ * query also refuses to answer null from a deployment without a real corpus,
+ * and why this check exists at all.
  *
  * ## Why a check rather than a fallback
  *

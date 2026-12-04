@@ -3,6 +3,7 @@
 import { useMutation, useQuery } from "convex/react"
 import Link from "next/link"
 import { useEffect, useState } from "react"
+import { CaveatNote } from "@/components/caveat-note"
 import { DissentBadge } from "@/components/dissent-badge"
 import { useLocale } from "@/components/providers/locale-provider"
 import { ScoreBreakdown, totalFor } from "@/components/score-breakdown"
@@ -17,7 +18,7 @@ import { formatNumber } from "@/lib/bundestag"
 import { dissentRate } from "@/lib/dissent"
 import { formatCount, formatRate } from "@/lib/format"
 import type { ScoreWeights } from "@/lib/scoring"
-import { DEFAULT_WEIGHTS, resolveWeights } from "@/lib/scoring"
+import { DEFAULT_WEIGHTS, dipIdentityGap, resolveWeights } from "@/lib/scoring"
 
 /**
  * The activity score, its parts, and the sliders that re-weight it.
@@ -37,10 +38,15 @@ import { DEFAULT_WEIGHTS, resolveWeights } from "@/lib/scoring"
 
 export function MPScorePanel({
   mpInternalId,
+  dipPersonId,
   wahlperiode,
   current,
 }: {
   mpInternalId: string
+  /** The mandate's linked DIP person id, null when the name match found none.
+   * Decides, with the breakdown, whether the DIP-sourced bars may be missing
+   * records rather than measuring zero — see `dipIdentityGap`. */
+  dipPersonId?: string | null
   wahlperiode: number
   /**
    * The sitting period, so the score can say which of its components the
@@ -197,6 +203,23 @@ export function MPScorePanel({
           <SourceCoverageNote source="committees" wahlperiode={wahlperiode} current={current} />
           <SourceCoverageNote source="speeches" wahlperiode={wahlperiode} current={current} />
           <SourceCoverageNote source="votes" wahlperiode={wahlperiode} current={current} />
+          {/* A gap in the *match*, not in the source: the motions, questions,
+              bills and reports above reach a member only through a linked DIP
+              person id, so with none linked and none attached their zeros are
+              "not matched" rather than "did nothing". */}
+          {dipIdentityGap(dipPersonId, period.scoreBreakdown) ? (
+            <CaveatNote>
+              <span>
+                {t("mp.dipIdentityGap")}{" "}
+                <Link
+                  href="/about#matching"
+                  className="underline decoration-border underline-offset-4 hover:decoration-foreground"
+                >
+                  {t("mp.dipIdentityGapLink")}
+                </Link>
+              </span>
+            </CaveatNote>
+          ) : null}
         </section>
 
         <Separator />

@@ -46,11 +46,12 @@ import logging
 import re
 from collections.abc import Iterable, Iterator
 from datetime import date
-from typing import Any
+from typing import Any, NamedTuple
 
 from bundestrack.models.dip import (
     NAMENTLICHE_ABSTIMMUNG,
     Aktivitaet,
+    Beschlussfassung,
     Drucksache,
     Vorgang,
     Vorgangsposition,
@@ -671,6 +672,10 @@ def _sitting_number(position: Vorgangsposition) -> int | None:
     return int(sitting) if sitting.isdigit() else None
 
 
+#: The counts inside `abstimm_ergebnis_bemerkung` — see `_tally`.
+_TALLY = re.compile(r"(\d+)\s*:\s*(\d+)\s*:\s*(\d+)")
+
+
 def _tally(bemerkung: str | None) -> tuple[int, int, int] | None:
     """`yes:no:abstain` out of `abstimm_ergebnis_bemerkung`.
 
@@ -682,10 +687,33 @@ def _tally(bemerkung: str | None) -> tuple[int, int, int] | None:
     """
     if not bemerkung:
         return None
-    match = re.search(r"(\d+)\s*:\s*(\d+)\s*:\s*(\d+)", bemerkung)
+    match = _TALLY.search(bemerkung)
     if match is None:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _named_votes(
+    positions: Iterable[Vorgangsposition],
+) -> Iterator[tuple[BallotKey, str, Beschlussfassung]]:
+    """Every named-vote decision that carries a usable `(sitting, tally)` key.
+
+    The one walk both indexes below are built from, so the Vorgang link and the
+    outcome cannot disagree about which DIP decision a ballot key names.
+    """
+    for position in positions:
+        sitting = _sitting_number(position)
+        if sitting is None:
+            continue
+        for beschluss in position.beschlussfassung:
+            if beschluss.abstimmungsart != NAMENTLICHE_ABSTIMMUNG:
+                continue
+            counts = _tally(beschluss.abstimm_ergebnis_bemerkung)
+            if counts is None:
+                # Prose with no numbers in it. §4.1's sheet is still ingested;
+                # it simply carries no procedure, which the schema calls null.
+                continue
+            yield (sitting, *counts), position.vorgang_id, beschluss
 
 
 def ballot_vorgang_index(positions: Iterable[Vorgangsposition]) -> dict[BallotKey, str]:
@@ -712,34 +740,86 @@ def ballot_vorgang_index(positions: Iterable[Vorgangsposition]) -> dict[BallotKe
     index: dict[BallotKey, str] = {}
     ambiguous: set[BallotKey] = set()
 
-    for position in positions:
-        sitting = _sitting_number(position)
-        if sitting is None:
+    for key, vorgang_id, _ in _named_votes(positions):
+        existing = index.get(key)
+        if existing is not None and existing != vorgang_id:
+            ambiguous.add(key)
+            logger.warning(
+                "Ballot key %s claimed by procedures %s and %s — dropping the join",
+                key,
+                existing,
+                vorgang_id,
+            )
             continue
-        for beschluss in position.beschlussfassung:
-            if beschluss.abstimmungsart != NAMENTLICHE_ABSTIMMUNG:
-                continue
-            counts = _tally(beschluss.abstimm_ergebnis_bemerkung)
-            if counts is None:
-                # Prose with no numbers in it. §4.1's sheet is still ingested;
-                # it simply carries no procedure, which the schema calls null.
-                continue
-            key = (sitting, *counts)
-            existing = index.get(key)
-            if existing is not None and existing != position.vorgang_id:
-                ambiguous.add(key)
-                logger.warning(
-                    "Ballot key %s claimed by procedures %s and %s — dropping the join",
-                    key,
-                    existing,
-                    position.vorgang_id,
-                )
-                continue
-            index[key] = position.vorgang_id
+        index[key] = vorgang_id
 
     for key in ambiguous:
         index.pop(key, None)
     return index
+
+
+class BallotOutcome(NamedTuple):
+    """What the chamber decided on one named ballot, as DIP published it.
+
+    `result` is `beschlusstenor` verbatim (whitespace collapsed, nothing else):
+    the /votes filter groups on the stored string and the frontend translates
+    only exact, known tenors (webapp/lib/vote-outcomes.ts), so a "tidied" or
+    mapped value here would break both. `note` is the free text left in
+    `abstimm_ergebnis_bemerkung` once the tally is taken out — e.g.
+    `Annahme der Beschlussempfehlung auf Ablehnung` beside a tenor of
+    `Ablehnung der Vorlage`, which is the qualifier that explains it.
+    """
+
+    result: str
+    note: str | None
+
+
+def _outcome_note(bemerkung: str | None) -> str | None:
+    """`abstimm_ergebnis_bemerkung` with the tally removed, or None if that
+    leaves nothing. One enclosing pair of parentheses is unwrapped — the shape
+    is `"539:56:1 (Annahme der Beschlussempfehlung…)"` — but a parenthesis
+    inside the prose is kept, so `"foo (bar)"` does not lose its `)`."""
+    if not bemerkung:
+        return None
+    remainder = (clean_text(_TALLY.sub(" ", bemerkung, count=1)) or "").strip(" ;,:")
+    if remainder.startswith("(") and remainder.endswith(")") and remainder.count("(") == 1:
+        remainder = remainder[1:-1].strip()
+    return remainder or None
+
+
+def ballot_outcome_index(positions: Iterable[Vorgangsposition]) -> dict[BallotKey, BallotOutcome]:
+    """Named-vote steps → `{(sitting, yes, no, abstain): BallotOutcome}`.
+
+    Built over the same keys as `ballot_vorgang_index` and with the same rule:
+    a key two *different* claims land on is dropped, never resolved by order.
+    A claim here is `(procedure, outcome)`, so the key is dropped if two
+    procedures name it (even with identical tenors — the link is ambiguous,
+    and an outcome is only ever attached through an unambiguous link) or if one
+    procedure publishes two different outcomes for the same tally.
+
+    ⚠ **Nothing here infers an outcome.** No `yes > no` fallback: named ballots
+    include special-majority decisions (Kanzlermehrheit, two-thirds for the
+    Basic Law), where a plurality of yes votes is a *rejection*. A ballot DIP
+    does not publish an unambiguous tenor for has no entry, and stays empty.
+    """
+    claims: dict[BallotKey, tuple[str, BallotOutcome]] = {}
+    ambiguous: set[BallotKey] = set()
+
+    for key, vorgang_id, beschluss in _named_votes(positions):
+        result = clean_text(beschluss.beschlusstenor)
+        if not result:
+            continue
+        claim = (
+            vorgang_id,
+            BallotOutcome(result, _outcome_note(beschluss.abstimm_ergebnis_bemerkung)),
+        )
+        existing = claims.get(key)
+        if existing is not None and existing != claim:
+            ambiguous.add(key)
+            continue
+        claims[key] = claim
+
+    return {key: outcome for key, (_, outcome) in claims.items() if key not in ambiguous}
 
 
 def ballot_key(sheet: VoteSheet) -> BallotKey:
@@ -814,7 +894,7 @@ def vote_explanation_payloads(
 def vote_sheet_payload(
     sheet: VoteSheet,
     *,
-    result: str = "",
+    outcome: BallotOutcome | None = None,
     title: str | None = None,
     sheet_date: date | None = None,
     dip_vorgang_id: str | None = None,
@@ -826,9 +906,17 @@ def vote_sheet_payload(
     the per-MP records without deriving one from the other, so a partial record
     ingest reads as a disagreement rather than as a different result.
 
-    `result` is DIP's `beschlusstenor` when the ballot was discovered through
-    `/vorgangsposition`, and empty otherwise — the sheet itself does not carry
+    `outcome` is DIP's `beschlusstenor` (and the remark beside it) when the
+    referral stage resolved this ballot's key — the sheet itself does not carry
     the outcome, only the votes.
+
+    ⚠ **`result` is omitted when there is no outcome, never sent as `""`.**
+    The same reasoning as `dipVorgangId` below: an incremental sync whose
+    referral window no longer covers a ballot knows nothing about its outcome,
+    and sending `""` would blank a result an earlier run resolved. Convex
+    defaults a *new* row to `""` and keeps an existing row's value
+    (`resolveSheetResult` in webapp/convex/votes.ts), so the guarantee holds at
+    both ends.
 
     ⚠ **`dip_vorgang_id` is omitted from the payload when the caller has no
     value for it, rather than sent as `null`.** The schema keeps this column
@@ -852,7 +940,6 @@ def vote_sheet_payload(
         # sheet: the XLSX carries the ballot's numbers and nothing naming it.
         "title": require_text(title or sheet.title, f"Ballot {sheet.key}"),
         "date": require_iso(sheet_date or sheet.date, f"Ballot {sheet.key}"),
-        "result": result,
         "yesCount": counts[Vote.YES],
         "noCount": counts[Vote.NO],
         "abstainCount": counts[Vote.ABSTAIN],
@@ -866,6 +953,11 @@ def vote_sheet_payload(
     }
     if dip_vorgang_id is not None:
         payload["dipVorgangId"] = dip_vorgang_id
+    if outcome is not None:
+        # Sent as a pair, `null` note included: a corrected tenor must not keep
+        # the previous tenor's remark.
+        payload["result"] = outcome.result
+        payload["resultNote"] = outcome.note
     return payload
 
 

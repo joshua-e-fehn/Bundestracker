@@ -513,6 +513,11 @@ const de = {
   // "Bildnachweis:" because it sits under a picture where the shorter form is
   // the German convention and the longer one is a form label.
   "mp.photoCredit": "Foto: {credit}",
+  // A credit that does not itself name the Bundestag (most members supply
+  // their own portrait) still names it as the source, as §4 of the
+  // Bilddatenbank terms asks — see `portraitCredit` in lib/bundestag.ts.
+  "mp.photoCreditVia": "Foto: {credit} / Deutscher Bundestag",
+  "mp.photoUnavailable": "Porträt nicht verfügbar",
 
   // --- contact ---
   //
@@ -604,6 +609,11 @@ const de = {
   "mp.committeeRole": "Funktion",
   "mp.committeePeriod": "Zeitraum",
   "mp.noCommittees": "Keine Ausschussmitgliedschaften erfasst.",
+  // Nur sichtbar, wenn weder eine DIP-Kennung gespeichert noch ein DIP-Datensatz
+  // zugeordnet ist — siehe `dipIdentityGap` in lib/scoring.ts.
+  "mp.dipIdentityGap":
+    "Für dieses Mandat ist keine DIP-Personenkennung verknüpft. Anträge, Anfragen, Gesetzentwürfe und Berichte können deshalb fehlen — die Werte unten sind möglicherweise unvollständig und keine gemessene Null.",
+  "mp.dipIdentityGapLink": "Wie Daten zugeordnet werden",
   "mp.latestSpeeches": "Neueste Reden",
   "mp.latestMotions": "Neueste Anträge",
   "mp.latestQuestions": "Neueste Anfragen",
@@ -897,10 +907,18 @@ const de = {
   // `beschlusstenor` is free text (§3.2), so an unrecognised outcome keeps its
   // own German words rather than being rounded to the nearest translation.
   "votes.outcome.pending": "Ausstehend",
+  // ENG-303: a past ballot whose outcome is not in our data. Not "ausstehend" —
+  // the chamber did decide; DIP just has not published a result this ballot
+  // could be matched to.
+  "votes.outcome.unpublished": "Ergebnis nicht erfasst",
+  "votes.outcome.unpublishedHint":
+    "Für diese Abstimmung liegt in DIP kein eindeutig zuordenbares Ergebnis vor. Das Ergebnis wird nicht aus den Stimmzahlen abgeleitet, weil manche Beschlüsse eine besondere Mehrheit erfordern.",
   "votes.outcome.annahme": "Annahme",
   "votes.outcome.ablehnung": "Ablehnung",
   "votes.outcome.annahmeDerVorlage": "Annahme der Vorlage",
   "votes.outcome.ablehnungDerVorlage": "Ablehnung der Vorlage",
+  "votes.outcome.ablehnungDesAenderungsantrags": "Ablehnung des Änderungsantrags",
+  "votes.outcome.zustimmung": "Zustimmung",
   "votes.outcome.annahmeInAusschussfassung": "Annahme in Ausschussfassung",
   "votes.outcome.ueberweisung": "Überweisung",
   "votes.outcome.erledigt": "Erledigt",
@@ -1297,14 +1315,6 @@ const de = {
   // *that* parliament — the same warning components/seating-notice.tsx carries.
   "protokoll.chapter1Note":
     "Die Fraktionsgrößen sind amtlich belegt; die Position eines einzelnen Sitzes im Bogen ist es nicht — eine maschinenlesbare Sitzordnung veröffentlicht der Bundestag nicht.",
-  // Why the arc can say more than 630 while the Kapitelüberschrift says 630.
-  // Both Zahlen sind richtig und meinen Verschiedenes: 630 sind die
-  // gleichzeitig besetzten Sitze, der Bogen zählt Mandate, und ein Sitz kann in
-  // einer Wahlperiode zwei davon tragen. Ohne diesen Satz stehen zwei Zahlen
-  // nebeneinander, von denen eine falsch aussieht — genau die Sorte plausibler
-  // Fehlzahl, die diese Codebasis sonst überall vermeidet.
-  "protokoll.chapter1MandateNote":
-    "Der Bogen zählt Mandate, nicht gleichzeitig besetzte Sitze: Scheidet jemand aus und rückt jemand nach, trägt ein Sitz in einer Wahlperiode zwei Mandate. Deshalb liegt die Summe der Fraktionen über den 630 Sitzen des Bundestages.",
 
   "protokoll.chapter2Number": "Kapitel zwei",
   "protokoll.chapter2Title": "Warum Transparenz zählt",
@@ -1383,11 +1393,16 @@ const de = {
   // or an activityEvents query that returned null. Rendered rather than
   // hidden so the line's absence never reads as "brand new data".
   "footer.dataAsOfUnknown": "Daten Stand: unbekannt",
+  // The frontend build's commit, beside the data freshness line. Both are
+  // provenance: what code is serving the page, and how recent its data is.
+  // `{sha}` is the 7-character abbreviation. See components/build-version.tsx.
+  "footer.version": "Version {sha}",
+  "footer.versionTitle": "Frontend-Build aus Commit {sha}",
+  "footer.versionUnknown": "Version unbekannt",
 
   // --- seating map ---
   "seating.title": "Sitzverteilung",
-  "seating.subtitle":
-    "Der Plenarsaal nach Fraktionsstärke — jeder Sitz ist ein Mandat der laufenden Wahlperiode.",
+  "seating.subtitle": "Der Plenarsaal nach Fraktionsstärke — jeder Punkt ist ein besetzter Sitz.",
   // The disclaimer §9 requires, and the most important string on the page. The
   // seat *distribution* is real, counted from the roster; the seat *assignment*
   // is invented, because no machine-readable seating plan exists anywhere. A
@@ -1396,6 +1411,15 @@ const de = {
   "seating.syntheticNotice":
     "Synthetische Darstellung: Die Größe jeder Fraktion ist amtlich belegt, die Position eines einzelnen Sitzes nicht. Für die tatsächliche Sitzordnung des Bundestages existieren keine maschinenlesbaren Daten — die Plätze im Bogen sind daher willkürlich vergeben.",
   "seating.seatCount": "{count} Sitze",
+  // Which seats the count, the arc and the group totals are — stated wherever
+  // they appear (ENG-305). A Wahlperiode holds more mandates than seats: every
+  // member who leaves is replaced, and both rows stay on the roster. The arc
+  // counts the seat once, so the sentence says who is left out and where they
+  // can still be found. See `sittingMandates` in lib/tenure.ts.
+  "seating.basis.current":
+    "Gezählt sind die heute besetzten Sitze. Ausgeschiedene Abgeordnete zählen nicht mit und bleiben im Abgeordnetenverzeichnis auffindbar.",
+  "seating.basis.closed":
+    "Gezählt ist die größte gleichzeitige Besetzung der Wahlperiode. Ausgeschiedene und nachgerückte Abgeordnete bleiben im Abgeordnetenverzeichnis auffindbar.",
   "seating.empty": "Für diese Wahlperiode wurde noch keine Sitzverteilung erzeugt.",
   "seating.emptyHint":
     "Die Sitzverteilung wird aus dem Abgeordnetenverzeichnis abgeleitet, sobald die Datenpipeline es geladen hat.",
@@ -1840,6 +1864,9 @@ const de = {
   "about.sources.awLink": "abgeordnetenwatch-API",
   // Die Lizenz- und Zurechnungsfrage, kurz. §10 der Recherche verlangt beides:
   // Quelle nennen, keine Billigung suggerieren.
+  "about.sources.portraits":
+    "Die Porträtfotos der Abgeordneten werden direkt von bundestag.de geladen und nicht auf dieser Seite gespeichert. Sie stehen unter den Nutzungsbedingungen der Bilddatenbank des Deutschen Bundestages; Fotograf:in oder Agentur steht jeweils unter dem Bild auf der Profilseite und erscheint beim Darüberfahren über jedem kleinen Porträt. Lässt sich ein Foto nicht laden, zeigt die Seite die Initialen.",
+  "about.sources.portraitsLink": "Nutzungsbedingungen der Bilddatenbank",
   "about.sources.attribution":
     "Quelle aller amtlichen Angaben ist der Deutsche Bundestag. Bundestracker ist kein Angebot des Bundestages und wird von ihm weder betrieben noch geprüft.",
 
@@ -1876,6 +1903,35 @@ const de = {
   // Die Folge, die niemand aus der Tabelle allein zieht.
   "about.coverage.conclusion":
     "Werte verschiedener Wahlperioden sind deshalb nicht vergleichbar: Ein Mandat der 16. Wahlperiode hat null Reden und null Abstimmungen, weil dazu nichts veröffentlicht ist — nicht, weil es geschwiegen und gefehlt hätte.",
+
+  // --- 4a. Zuordnung und Grenzen (nach der zeitlichen Abdeckung) ---
+  //
+  // Wie ein Datensatz einer Person zugeordnet wird, und was geschieht, wenn das
+  // nicht gelingt. Bewusst ohne Zahlen: die Quote ändert sich mit jedem Abgleich,
+  // und eine fest eingetragene Zahl wäre nach dem nächsten falsch.
+  "about.matching.title": "Datenabdeckung und Grenzen",
+  "about.matching.body":
+    "Der Bundestag veröffentlicht dieselbe Person unter mehreren, nicht kompatiblen Kennungen, und die Abstimmungslisten unter gar keiner. Bundestracker führt deshalb eine eigene Kennung je Abgeordnetem und ordnet jede Quelle beim Einlesen darauf zu.",
+  "about.matching.column.data": "Daten",
+  "about.matching.column.how": "Zuordnung",
+  "about.matching.dip.name": "Anträge, Anfragen, Gesetzentwürfe, Berichte",
+  "about.matching.dip.how":
+    "Über die DIP-Personenkennung des Datensatzes. Diese Kennung wird einmal je Wahlperiode über den Namen mit dem Abgeordnetenverzeichnis verknüpft.",
+  "about.matching.speeches.name": "Reden",
+  "about.matching.speeches.how":
+    "Über die Rednerkennung im Plenarprotokoll, die mit der Kennung der Stammdaten übereinstimmt.",
+  "about.matching.votes.name": "Namentliche Abstimmungen",
+  "about.matching.votes.how":
+    "Über den Namen: Die Abstimmungslisten enthalten keine Kennung, nur Name, Vorname, Namenszusatz und Fraktion.",
+  "about.matching.committees.name": "Ausschussmitgliedschaften",
+  "about.matching.committees.how":
+    "Direkt aus dem Abgeordnetenverzeichnis (Stammdaten), das Mitgliedschaften nur für die laufende Wahlperiode führt.",
+  "about.matching.unmatchedTitle": "Was nicht zugeordnet werden kann",
+  "about.matching.unmatched":
+    "Ein Datensatz, der keinem Mandat zugeordnet werden kann, wird niemandem zugerechnet — er erscheint in keinem Profil und in keiner Rangliste und wird nicht geraten. Nicht zugeordnete Namen werden vorgehalten und beim nächsten Abgleich erneut geprüft. Fehlt einem Abgeordneten die DIP-Kennung, können dessen Anträge, Anfragen, Gesetzentwürfe und Berichte fehlen; eine Null bedeutet dann „nicht zugeordnet“, nicht „nichts getan“. Das Profil weist in diesem Fall darauf hin.",
+  "about.matching.boundaries":
+    "Hinzu kommen die zeitlichen Grenzen der Quellen: Reden ab der 18. Wahlperiode (2013), namentliche Abstimmungslisten ab etwa September 2019, Ausschussmitgliedschaften nur für die laufende Wahlperiode und nur aus dem Abgeordnetenverzeichnis.",
+  "about.matching.boundariesLink": "Zur zeitlichen Abdeckung",
 
   // --- 5. Abweichung von der Fraktionslinie ---
   "about.dissent.title": "Abweichung von der Fraktionslinie",
@@ -1918,14 +1974,17 @@ const de = {
   "about.privacy.noTracking.title": "Keine Statistik, keine Werbung, keine Weitergabe",
   "about.privacy.noTracking.body":
     "Bundestracker bindet keine Analyse-, Werbe- oder Trackingdienste ein. Es gibt keine Zählpixel und keine Profilbildung, und es werden keine Daten an Dritte übermittelt.",
-  "about.privacy.cookies.title": "Nur ein Cookie, und nur nach Anmeldung",
-  // Corrected when /settings shipped, because half of it stopped being true.
-  // Design bleibt rein lokal; die Sprache ist es nur, solange sie nicht
-  // ausdrücklich im Konto gespeichert wird. Ein Datenschutzhinweis, der eine
-  // Übertragung verschweigt, die die Seite selbst anbietet, ist genau die
-  // Behauptung, die nicht stehen bleiben darf.
+  // ⚠ This said "Ohne Konto setzt die Seite kein Cookie" while the language
+  // toggle and the sidebar toggle each wrote one (ENG-315). It now names every
+  // cookie the site can set, and lib/privacy-cookies.test.ts pins each name and
+  // lifetime to the constant or library default that produces it — a new
+  // cookie, or a renamed one, fails that test until this sentence says so.
+  //
+  // Design bleibt rein lokal; die Sprache verlässt das Gerät nur, wenn sie
+  // ausdrücklich im Konto gespeichert wird (kept from the /settings correction).
+  "about.privacy.cookies.title": "Nur notwendige Cookies, kein Tracking",
   "about.privacy.cookies.body":
-    "Ohne Konto setzt die Seite kein Cookie. Sprache und Design werden lokal im Browser gespeichert (localStorage). Das Design verlässt das Gerät nie; die Sprache nur dann, wenn Sie sie in den Einstellungen ausdrücklich im Konto speichern — damit sie auf ein anderes Gerät mitkommt. Wer sich anmeldet, erhält ein Sitzungscookie — mehr nicht.",
+    "Wer nur liest, bekommt kein Cookie. Cookies entstehen erst durch eine eigene Handlung, und jedes ist technisch notwendig: „bundestrack.locale“ merkt sich die gewählte Sprache (1 Jahr, gesetzt beim Umschalten der Sprache), „bt_sidebar“ merkt sich, ob die Seitenleiste eingeklappt ist (1 Jahr, gesetzt beim Umschalten der Seitenleiste). Nur bei Anmeldung kommen hinzu: „__Secure-better-auth.state“ schützt den Anmeldevorgang (5 Minuten), „__Secure-better-auth.session_token“ hält die Sitzung (7 Tage, bei Nutzung verlängert) und „__Secure-better-auth.convex_jwt“ ist das Zugangstoken zur Datenbank (15 Minuten, laufend erneuert). Keines dient Statistik oder Werbung, keines geht an Dritte — deshalb gibt es kein Cookie-Banner. Sprache und Design liegen außerdem lokal im Browser (localStorage); das Design verlässt das Gerät nie, die Sprache nur, wenn Sie sie in den Einstellungen ausdrücklich im Konto speichern.",
   "about.privacy.account.title": "Ein Konto ist freiwillig",
   // "Zwei Dinge" war richtig, solange `preferredLocale` zwar in der Tabelle
   // stand, aber von nichts geschrieben wurde. Mit den Einstellungen sind es
@@ -2664,6 +2723,8 @@ const en: Dictionary = {
   "mp.stillServing": "in office",
   "mp.noBiography": "No biographical details are recorded for this electoral period.",
   "mp.photoCredit": "Photo: {credit}",
+  "mp.photoCreditVia": "Photo: {credit} / German Bundestag",
+  "mp.photoUnavailable": "Portrait unavailable",
 
   // --- contact ---
   //
@@ -2697,6 +2758,9 @@ const en: Dictionary = {
   "mp.committeeRole": "Role",
   "mp.committeePeriod": "Period",
   "mp.noCommittees": "No committee memberships recorded.",
+  "mp.dipIdentityGap":
+    "No DIP person id is linked to this mandate, so motions, questions, bills and reports may be missing — the figures below may be incomplete rather than a measured zero.",
+  "mp.dipIdentityGapLink": "How records are matched",
   "mp.latestSpeeches": "Latest speeches",
   "mp.latestMotions": "Latest motions",
   "mp.latestQuestions": "Latest written questions",
@@ -2878,10 +2942,15 @@ const en: Dictionary = {
   // them do not have. "Annahme in Ausschussfassung" keeps its qualifier for the
   // same reason — the chamber adopted the committee's text, not the original.
   "votes.outcome.pending": "Pending",
+  "votes.outcome.unpublished": "Outcome not recorded",
+  "votes.outcome.unpublishedHint":
+    "DIP has not published an outcome that can be matched to this ballot unambiguously. The outcome is not inferred from the vote counts, because some decisions require a special majority.",
   "votes.outcome.annahme": "Adopted",
   "votes.outcome.ablehnung": "Rejected",
   "votes.outcome.annahmeDerVorlage": "Motion adopted",
   "votes.outcome.ablehnungDerVorlage": "Motion rejected",
+  "votes.outcome.ablehnungDesAenderungsantrags": "Amendment rejected",
+  "votes.outcome.zustimmung": "Approved",
   "votes.outcome.annahmeInAusschussfassung": "Adopted as amended in committee",
   "votes.outcome.ueberweisung": "Referred to committee",
   "votes.outcome.erledigt": "Concluded",
@@ -3131,8 +3200,6 @@ const en: Dictionary = {
   "protokoll.chapter1SeatsDrawn": "{drawn} of {total} seats",
   "protokoll.chapter1Note":
     "The size of each parliamentary group is backed by official records; the position of any single seat on the arc is not — the Bundestag publishes no machine-readable seating plan.",
-  "protokoll.chapter1MandateNote":
-    "The arc counts mandates, not seats occupied at one time: when a member leaves and a replacement arrives, one seat carries two mandates within an electoral period. That is why the groups sum to more than the Bundestag's 630 seats.",
 
   "protokoll.chapter2Number": "Chapter two",
   "protokoll.chapter2Title": "Why transparency matters",
@@ -3177,14 +3244,20 @@ const en: Dictionary = {
     "Not an official service of the German Bundestag. All figures come from publicly available official data.",
   "footer.dataAsOf": "Data as of: {when}",
   "footer.dataAsOfUnknown": "Data as of: unknown",
+  "footer.version": "Version {sha}",
+  "footer.versionTitle": "Frontend build from commit {sha}",
+  "footer.versionUnknown": "Version unknown",
 
   // --- seating map ---
   "seating.title": "Seating map",
-  "seating.subtitle":
-    "The chamber by parliamentary group — one seat per mandate in the current electoral period.",
+  "seating.subtitle": "The chamber by parliamentary group — one dot per occupied seat.",
   "seating.syntheticNotice":
     "Synthetic diagram: the size of each parliamentary group is backed by official records, the position of any individual seat is not. No machine-readable seating plan for the Bundestag exists, so places on the arc are assigned arbitrarily.",
   "seating.seatCount": "{count} seats",
+  "seating.basis.current":
+    "Counts the seats occupied today. Members who have left are not counted and remain listed in the member directory.",
+  "seating.basis.closed":
+    "Counts the chamber at its fullest during the electoral period. Members who left or joined mid-period remain listed in the member directory.",
   "seating.empty": "No seating map has been generated for this electoral period yet.",
   "seating.emptyHint":
     "The seating map is derived from the member roster once the data pipeline has loaded it.",
@@ -3507,6 +3580,9 @@ const en: Dictionary = {
   "about.sources.openDataLink": "The Bundestag's open data portal",
   "about.sources.dipLink": "The DIP API",
   "about.sources.awLink": "The abgeordnetenwatch API",
+  "about.sources.portraits":
+    "Members' portrait photographs are loaded directly from bundestag.de and are not stored on this site. They are used under the terms of the German Bundestag's picture database; the photographer or agency is printed under the picture on each profile page and appears on hover over every small portrait. Where a photo cannot be loaded, the page shows initials instead.",
+  "about.sources.portraitsLink": "Picture database terms of use",
   "about.sources.attribution":
     "The source of all official figures is the German Bundestag. Bundestracker is not a Bundestag service and is neither operated nor reviewed by it.",
 
@@ -3537,6 +3613,31 @@ const en: Dictionary = {
   "about.coverage.roster.why": "The Stammdaten dump holds every mandate since the first Bundestag.",
   "about.coverage.conclusion":
     "Scores from different electoral periods are therefore not comparable: a mandate from the 16th period has no speeches and no ballots because none were published — not because it stayed silent and stayed away.",
+
+  // --- 4a. Matching and limits (after coverage over time) ---
+  "about.matching.title": "Data coverage & limitations",
+  "about.matching.body":
+    "The Bundestag publishes the same person under several incompatible identifiers, and the ballot lists under none at all. Bundestracker therefore keeps its own identifier per member and matches every source onto it at ingest.",
+  "about.matching.column.data": "Data",
+  "about.matching.column.how": "Matched by",
+  "about.matching.dip.name": "Motions, questions, bills, reports",
+  "about.matching.dip.how":
+    "The record's DIP person id. That id is linked to the register of members by name, once per electoral period.",
+  "about.matching.speeches.name": "Speeches",
+  "about.matching.speeches.how":
+    "The speaker id in the plenary protocol, which is the same id the Stammdaten register uses.",
+  "about.matching.votes.name": "Named ballots",
+  "about.matching.votes.how":
+    "Name: the ballot lists carry no identifier, only surname, first name, name particle and parliamentary group.",
+  "about.matching.committees.name": "Committee memberships",
+  "about.matching.committees.how":
+    "Taken directly from the register of members (Stammdaten), which lists memberships for the current electoral period only.",
+  "about.matching.unmatchedTitle": "What cannot be matched",
+  "about.matching.unmatched":
+    "A record that cannot be matched to a mandate is attributed to no one — it appears on no profile and in no ranking, and it is not guessed. Unmatched names are held and checked again on the next sync. Where a member has no linked DIP id, their motions, questions, bills and reports may be missing; a zero then means “not matched”, not “did nothing”. The profile says so when this applies.",
+  "about.matching.boundaries":
+    "On top of that come the sources' time limits: speeches from the 18th electoral period (2013), named-ballot sheets from about September 2019, committee memberships for the current period only and only from the register of members.",
+  "about.matching.boundariesLink": "See coverage over time",
 
   // --- 5. Dissent from the group line ---
   "about.dissent.title": "Dissent from the group line",
@@ -3579,9 +3680,9 @@ const en: Dictionary = {
   "about.privacy.noTracking.title": "No analytics, no advertising, no sharing",
   "about.privacy.noTracking.body":
     "Bundestracker embeds no analytics, advertising or tracking services. There are no counting pixels and no profiling, and no data is passed to third parties.",
-  "about.privacy.cookies.title": "One cookie, and only once you sign in",
+  "about.privacy.cookies.title": "Only necessary cookies, no tracking",
   "about.privacy.cookies.body":
-    "Without an account the site sets no cookie. Language and theme are stored locally in the browser (localStorage). The theme never leaves the device; the language does so only if you explicitly save it to your account in settings — so that it follows you to another device. Signing in adds a session cookie — and nothing else.",
+    "Reading the site sets no cookie. Cookies appear only after an action of your own, and each is strictly necessary: “bundestrack.locale” remembers your language (1 year, set when you switch language), “bt_sidebar” remembers whether the sidebar is collapsed (1 year, set when you toggle the sidebar). Signing in adds: “__Secure-better-auth.state”, which protects the sign-in step (5 minutes), “__Secure-better-auth.session_token”, which holds the session (7 days, extended while in use), and “__Secure-better-auth.convex_jwt”, the access token for the database (15 minutes, renewed as needed). None is used for analytics or advertising and none goes to third parties — which is why there is no cookie banner. Language and theme are also kept locally in the browser (localStorage); the theme never leaves the device, the language only if you explicitly save it to your account in settings.",
   "about.privacy.account.title": "An account is optional",
   "about.privacy.account.body":
     "All the data is fully viewable without signing in. An account stores three things: your own activity-score weightings, the list of members you follow, and — if you choose — your language.",
