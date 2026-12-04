@@ -112,6 +112,29 @@ STREAM_BATCH = 500
 EXPLANATION_DRIFT_THRESHOLD = 2000
 
 
+#: Stages whose failure degrades a run rather than failing it.
+#:
+#: Everything else is *core*: the official records Bundestrack exists to show
+#: (roster, activities, motions, speeches, votes) and the derived figures read
+#: off them. These two are not. `enrichment` is portraits, contact blocks and
+#: occupation — supplementary columns, half of them from a community source
+#: (abgeordnetenwatch) that the pipeline does not control; `seating` is a
+#: synthetic visualisation (§9). When one of them breaks, the records still
+#: landed, and a run that reports *failure* for that is how the scheduler went
+#: red for 14 days (2026-11-20 → 2026-12-04, abgeordnetenwatch 403) while every
+#: day's activities and motions ingested fine — the red stopped meaning anything.
+#:
+#: Degraded is not silent: the CLI says so, the wrapper records it as its own
+#: outcome with a streak counter, and `scripts/check-sync-health.py` alerts on a
+#: long one.
+OPTIONAL_STAGES = frozenset({"enrichment", "seating"})
+
+#: `RunReport.outcome` values.
+OUTCOME_SUCCESS = "success"
+OUTCOME_DEGRADED = "degraded"
+OUTCOME_FAILURE = "failure"
+
+
 @dataclass
 class StageReport:
     """What one stage of a run did.
@@ -130,6 +153,22 @@ class StageReport:
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def optional(self) -> bool:
+        return self.name in OPTIONAL_STAGES
+
+    def as_dict(self) -> dict[str, Any]:
+        """The machine-readable form the scheduler wrapper records."""
+        entry: dict[str, Any] = {
+            "name": self.name,
+            "tier": "optional" if self.optional else "core",
+            "outcome": "ok" if self.ok else "failed",
+        }
+        if self.error:
+            # Bounded: a WAF answers with a whole HTML page as the "detail".
+            entry["error"] = self.error[:300]
+        return entry
 
     def __str__(self) -> str:
         if self.error:
@@ -162,7 +201,29 @@ class RunReport:
 
     @property
     def ok(self) -> bool:
+        """Every stage succeeded, optional ones included."""
         return all(stage.ok for stage in self.stages)
+
+    @property
+    def core_ok(self) -> bool:
+        """Every core stage succeeded — the records themselves landed."""
+        return all(stage.ok for stage in self.stages if not stage.optional)
+
+    @property
+    def outcome(self) -> str:
+        """`success`, `degraded` (only optional stages failed) or `failure`."""
+        if self.ok:
+            return OUTCOME_SUCCESS
+        return OUTCOME_DEGRADED if self.core_ok else OUTCOME_FAILURE
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "wahlperiode": self.wahlperiode,
+            "outcome": self.outcome,
+            "stages": [stage.as_dict() for stage in self.stages],
+            "quarantined": self.quarantined,
+        }
 
     def summary(self) -> str:
         lines = [f"{self.mode} WP{self.wahlperiode}:"]

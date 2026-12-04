@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import datetime as dt
 from datetime import datetime
+from pathlib import Path
+
+import pytest
 
 from bundestrack.api.base import BundestagAPIError
 from bundestrack.api.stammdaten import StammdatenClient
@@ -23,6 +26,7 @@ from bundestrack.models.dip import Aktivitaet, Vorgangsposition
 from bundestrack.models.enrichment import MPContact, MPPortrait, MPProfileLink, SocialProfile
 from bundestrack.models.stammdaten import parse_german_date
 from bundestrack.models.votes import VoteSheetLink
+from bundestrack.pipeline import sync as sync_module
 from bundestrack.pipeline.join import QuarantinedName
 from bundestrack.pipeline.load import ConvexLoader
 from bundestrack.pipeline.state import (
@@ -37,6 +41,7 @@ from bundestrack.pipeline.state import (
     save_state,
 )
 from bundestrack.pipeline.sync import (
+    OPTIONAL_STAGES,
     Pipeline,
     RunReport,
     backfill,
@@ -2492,3 +2497,58 @@ def test_load_votes_with_a_populated_map_carries_the_resolved_procedure(tmp_path
 
     (payload,) = [payload for path, payload in loader.payloads if path == "vote-sheets"]
     assert payload["dipVorgangId"] == "333135"
+
+
+# -- core vs optional (ENG-306) -------------------------------------------
+
+
+def _report_with(*failed: str) -> RunReport:
+    report = RunReport(21, "sync")
+    for name in ("watermark-repair", "roster", "enrichment", "activities", "votes", "seating"):
+        report.stage(name).error = "boom" if name in failed else None
+    return report
+
+
+@pytest.mark.parametrize(
+    ("failed", "outcome"),
+    [
+        ((), "success"),
+        (("enrichment",), "degraded"),
+        (("seating",), "degraded"),
+        (("enrichment", "seating"), "degraded"),
+        (("activities",), "failure"),
+        (("roster",), "failure"),
+        (("watermark-repair",), "failure"),
+        (("enrichment", "votes"), "failure"),
+    ],
+)
+def test_run_outcome_separates_core_from_optional_failures(
+    failed: tuple[str, ...], outcome: str
+) -> None:
+    report = _report_with(*failed)
+
+    assert report.outcome == outcome
+    assert report.ok is (not failed), "`ok` still means every stage, optional included"
+    assert report.as_dict()["outcome"] == outcome
+
+
+def test_every_optional_stage_name_is_one_a_run_actually_emits() -> None:
+    """A typo in OPTIONAL_STAGES would silently classify nothing as optional."""
+    source = Path(sync_module.__file__).read_text()
+    for name in OPTIONAL_STAGES:
+        assert f'report.stage("{name}")' in source
+
+
+def test_the_stage_record_bounds_an_html_error_page() -> None:
+    report = _report_with("enrichment")
+    report.stages[2].error = "403 from host: <!DOCTYPE html>" + "x" * 5000
+
+    entry = report.as_dict()["stages"][2]
+
+    assert entry == {
+        "name": "enrichment",
+        "tier": "optional",
+        "outcome": "failed",
+        "error": entry["error"],
+    }
+    assert len(entry["error"]) == 300
