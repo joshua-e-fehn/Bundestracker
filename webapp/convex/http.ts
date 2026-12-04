@@ -281,6 +281,14 @@ ingestionRoute("votes/backfill-vorgang", internal.votes.backfillVoteSheetVorgang
 pipelineQueryRoute("votes/missing-vorgang", internal.votes.voteSheetsMissingVorgang)
 
 /**
+ * Each stored ballot's XLSX URL for one period — read by the daily sync to
+ * notice a workbook the Bundestag re-published under a new URL without
+ * downloading every unchanged sheet (ENG-304), and by `repair-vote-sources`.
+ * Read-only. See convex/votes.ts:voteSheetSources.
+ */
+pipelineQueryRoute("votes/sources", internal.votes.voteSheetSources)
+
+/**
  * Coverage answers for operators — the three counters that used to be public
  * `query()`s in their modules with no UI caller and no automated operator
  * caller. Reached over `POST /api/pipeline/coverage/<name>` with the same

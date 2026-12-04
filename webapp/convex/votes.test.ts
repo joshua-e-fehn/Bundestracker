@@ -15,6 +15,7 @@ import {
   tallyByGroup,
   type VorgangPageRow,
   vorgangPageFetchSize,
+  voteSheetSourcesHandler,
   voteSheetsMissingVorgang,
   voteSheetsMissingVorgangHandler,
 } from "./votes"
@@ -1037,5 +1038,30 @@ describe("backfillVoteSheetVorgang handler: the four outcomes end-to-end", () =>
 
     expect(result).toEqual({ patched: 1, unchanged: 1, conflicts: 1, unknown: 1 })
     expect(patches).toBe(1) // only the resolvable row was written
+  })
+})
+
+describe("voteSheetSources: stored ballot URLs for replaced-sheet detection (ENG-304)", () => {
+  const sourcesHandler = voteSheetSourcesHandler as unknown as (
+    ctx: unknown,
+    args: { wahlperiode: number },
+  ) => Promise<{
+    sheets: { sitzungnr: number; abstimmnr: number; sourceUrl: string | null }[]
+  }>
+
+  test("reads one period through the natural-key index and returns only key + URL", async () => {
+    const { ctx, cost } = recordingCtx({
+      voteSheets: [
+        { ...fixtureSheet({ sitzungnr: 108, abstimmnr: 3 }), sourceUrl: "https://x/3.xlsx" },
+        { ...fixtureSheet({ sitzungnr: 90, abstimmnr: 1 }), wahlperiode: 20, sourceUrl: null },
+      ],
+    })
+
+    const result = await sourcesHandler(ctx, { wahlperiode: 21 })
+
+    expect(result.sheets).toEqual([{ sitzungnr: 108, abstimmnr: 3, sourceUrl: "https://x/3.xlsx" }])
+    const [read] = cost.reads
+    expect(read.index).toBe("by_wahlperiode_and_sitzungnr_and_abstimmnr")
+    expect(read.eq).toEqual([{ field: "wahlperiode", value: 21 }])
   })
 })

@@ -5,6 +5,7 @@ Four commands, matching the four times data moves:
     init                 first full fetch of the current electoral period
     sync                 daily incremental fetch (what the cron runs)
     backfill --wp 20     one named electoral period, start to finish
+    repair-vote-sources  re-ingest ballots re-published under a new XLSX URL
     scores               recompute activity scores now, without waiting
 
 Every command is a thin shell here: argument parsing and reporting only. The
@@ -182,6 +183,34 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
         )
 
 
+@cli.command("repair-vote-sources")
+@click.option(
+    "--wp",
+    "electoral_period",
+    type=int,
+    default=CURRENT_ELECTORAL_PERIOD,
+    show_default=True,
+    metavar="N",
+    help="Wahlperiode whose ballot URLs to reconcile.",
+)
+@click.pass_context
+def repair_vote_sources(ctx: click.Context, electoral_period: int) -> None:
+    """Re-ingest ballots whose stored XLSX URL the listing no longer serves.
+
+    The Bundestag sometimes re-publishes a ballot's workbook under a new URL
+    and lets the old one 404. The daily sync catches that for recent ballots;
+    this walks the period's whole listing, downloads only the sheets whose URL
+    is not already stored, and upserts them. Idempotent — a rerun downloads
+    nothing for a ballot it already repaired.
+    """
+    _run(
+        ctx,
+        "repair-vote-sources",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.repair_vote_sources(electoral_period, **kwargs),
+    )
+
+
 @cli.command()
 @click.option(
     "--wp",
@@ -203,9 +232,7 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
     help="Recompute every month of the period. What a backfill needs.",
 )
 @click.pass_context
-def scores(
-    ctx: click.Context, electoral_period: int, month: str | None, all_months: bool
-) -> None:
+def scores(ctx: click.Context, electoral_period: int, month: str | None, all_months: bool) -> None:
     """Recompute activity scores now, rather than at the nightly cron.
 
     The scoring runs in Convex over rows already stored, so this triggers and
