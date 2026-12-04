@@ -995,12 +995,31 @@ class Pipeline:
             payloads = transform.speech_payloads(protocol, resolver, protocol_id=protocol_meta.id)
             if not payloads:
                 continue
-            result.merge(self.loader.upsert_speeches(payloads))
+            # A protocol whose hash we already hold, arriving with a different
+            # one, is a *revision* of a sitting already ingested (ENG-310) —
+            # DIP amends protocols after publication. Its segments re-upsert
+            # in place on the natural key; segments the revision dropped are
+            # pruned below, and the revision is named in the report.
+            revised = self.state.protocol_hash(protocol_meta.id) is not None
+            batch = self.loader.upsert_speeches(payloads)
+            result.merge(batch)
             events.merge(
                 self.loader.add_activity_events(
                     transform.speech_event_payloads(payloads, sitting_title=protocol_meta.titel)
                 )
             )
+            pruned = self.loader.prune_sitting_speeches(
+                protocol.wahlperiode, protocol.sitzungnr, payloads
+            )
+            if revised:
+                note = (
+                    f"{protocol_meta.dokumentnummer} revised (aktualisiert "
+                    f"{protocol_meta.aktualisiert.isoformat()}): {batch.written} segments "
+                    f"re-upserted, {int(pruned.get('deleted', 0))} removed, "
+                    f"{int(pruned.get('deletedEvents', 0))} feed events removed"
+                )
+                stage.notes.append(note)
+                logger.info(note)
             self._record_protocol_hash(protocol_meta)
 
         stage.result = result

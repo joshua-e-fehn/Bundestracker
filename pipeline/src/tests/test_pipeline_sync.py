@@ -2499,6 +2499,175 @@ def test_load_votes_with_a_populated_map_carries_the_resolved_procedure(tmp_path
     assert payload["dipVorgangId"] == "333135"
 
 
+# --- amended protocols (ENG-310) ------------------------------------------
+#
+# DIP amends plenary protocols after publication and indexes the amendment
+# late: 21/108 and 21/110 carry `aktualisiert` 2026-12-02 (10:26 and 14:06
+# +01:00), yet the 2026-12-03 and 2026-12-04 syncs asked for
+# `f.aktualisiert.start=2026-12-01T10:44:06+01:00` and got only 21/113. With a
+# one-hour overlap the first later-stamped protocol moves the mark past them for
+# good. These pin the wider protocol window and what a revision then does.
+
+
+def protocol_meta(
+    aktualisiert: str, *, xml_hash: str, protocol_id: str = "5806", dokumentnummer: str = "21/90"
+):
+    from bundestrack.models.dip import Plenarprotokoll
+
+    document = dict(fixture_json("dip", "plenarprotokoll_page.json")["documents"][0])
+    document.update(
+        aktualisiert=aktualisiert,
+        xml_hash=xml_hash,
+        id=protocol_id,
+        dokumentnummer=dokumentnummer,
+    )
+    return Plenarprotokoll.model_validate(document)
+
+
+class ProtocolDIP(StubDIP):
+    """DIP serving a fixed protocol index, remembering the window it was asked."""
+
+    def __init__(self, protocols) -> None:
+        super().__init__()
+        self.protocols = protocols
+        self.protocol_since: list[str | None] = []
+
+    def iter_plenarprotokolle(self, wahlperiode=None, *, updated_since=None, **extra):
+        self.protocol_since.append(updated_since)
+        return iter(self.protocols)
+
+
+class FixtureProtocols(StubClient):
+    """The protocol XML server, answering every URL with the 21/90 excerpt —
+    every speaker re-pointed at the excerpt roster's one MP, so each segment
+    resolves and the stage's write path is what is exercised."""
+
+    def __init__(self, drop_last: int = 0) -> None:
+        self.fetched: list[str] = []
+        self.drop_last = drop_last
+
+    def fetch(self, url: str):
+        from bundestrack.api.protocols import ProtocolClient
+
+        self.fetched.append(url)
+        protocol = ProtocolClient.parse(fixture_bytes("protocols", "21090_excerpt.xml"))
+        for speech in protocol.speeches:
+            speech.speaker = speech.speaker.model_copy(update={"id": "11004011"})
+        if self.drop_last:
+            protocol.speeches = protocol.speeches[: -self.drop_last]
+        return protocol
+
+
+def speech_pipeline(tmp_path, dip, state, protocols=None):
+    pipeline, loader = build(dip=dip, state=state, tmp_path=tmp_path)
+    pipeline.protocols = protocols or FixtureProtocols()
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+    return pipeline, loader, report
+
+
+def test_the_protocol_window_reaches_back_two_weeks_not_one_hour() -> None:
+    """The query window, not the mark: the mark still records the newest
+    `aktualisiert` seen; only what is *asked for* reaches further back."""
+    from bundestrack.pipeline.state import PROTOCOL_LOOKBACK
+
+    mark = "2026-12-01T11:44:06+01:00"
+    state = SyncState(watermarks={f"21:{STREAM_PROTOCOLS}": mark, f"21:{STREAM_ACTIVITIES}": mark})
+
+    assert dt.timedelta(days=2) <= PROTOCOL_LOOKBACK
+    assert (
+        state.since(21, STREAM_PROTOCOLS)
+        == (datetime.fromisoformat(mark) - PROTOCOL_LOOKBACK).isoformat()
+    )
+    # The other streams keep their one-hour overlap — they page hundreds of
+    # records a day, where a two-week re-read is not free.
+    assert (
+        state.since(21, STREAM_ACTIVITIES) == (datetime.fromisoformat(mark) - OVERLAP).isoformat()
+    )
+
+
+def test_a_late_indexed_amendment_older_than_the_mark_is_still_asked_for(tmp_path) -> None:
+    """The production case, replayed: the mark is 21/113's 2026-12-01T11:44:06,
+    and 21/108's amendment is stamped 2026-12-02 but only appears in the index
+    after a *later* protocol has already advanced the mark past it."""
+    mark = "2026-12-03T09:00:00+01:00"  # a later sitting landed first
+    amended = "2026-12-02T10:26:47+01:00"
+    dip = ProtocolDIP([protocol_meta(amended, xml_hash="new-hash", protocol_id="5827")])
+    state = SyncState(watermarks={f"21:{STREAM_PROTOCOLS}": mark})
+    state.record_protocol_hash("5827", "old-hash")
+    pipeline, _, report = speech_pipeline(tmp_path, dip, state)
+
+    pipeline.load_speeches(report, since=None)
+
+    (since,) = dip.protocol_since
+    assert datetime.fromisoformat(since) <= datetime.fromisoformat(amended)
+    assert pipeline.protocols.fetched, "the revised protocol is re-downloaded"
+    assert pipeline.state.protocol_hash("5827") == "new-hash"
+    # Monotonic: re-reading an older record never moves the mark backwards.
+    assert pipeline.state.watermark(21, STREAM_PROTOCOLS) == mark
+
+
+def test_a_re_listed_protocol_with_an_unchanged_hash_costs_no_download(tmp_path) -> None:
+    """The wider window re-lists sittings; `xml_hash` keeps that free. 21/108
+    and 21/110's 2026-12-02 amendments left their XML byte-identical (MD5
+    222cab97… / f837c2d0… both before and after), so they must cost nothing."""
+    dip = ProtocolDIP([protocol_meta("2026-12-02T10:26:47+01:00", xml_hash="same")])
+    state = SyncState(watermarks={f"21:{STREAM_PROTOCOLS}": "2026-12-01T11:44:06+01:00"})
+    state.record_protocol_hash("5806", "same")
+    pipeline, loader, report = speech_pipeline(tmp_path, dip, state)
+
+    pipeline.load_speeches(report, since=None)
+
+    assert pipeline.protocols.fetched == []
+    assert "speeches" not in loader.paths
+    assert "speeches/prune-sitting" not in loader.paths
+
+
+def test_a_revised_protocol_re_upserts_prunes_and_says_so(tmp_path) -> None:
+    """A changed hash on a known protocol is a revision: its segments re-upsert
+    on the natural key, the sitting is pruned to exactly the new parse, and
+    the report names it rather than folding it into the day's totals."""
+    dip = ProtocolDIP([protocol_meta("2026-12-02T10:26:47+01:00", xml_hash="new")])
+    state = SyncState(watermarks={f"21:{STREAM_PROTOCOLS}": "2026-12-01T11:44:06+01:00"})
+    state.record_protocol_hash("5806", "old")
+    protocols = FixtureProtocols(drop_last=1)  # the revision removed a segment
+    pipeline, loader, report = speech_pipeline(tmp_path, dip, state, protocols)
+
+    pipeline.load_speeches(report, since=None)
+
+    (upserted,) = loader.posted("speeches")
+    (prune,) = loader.posted("speeches/prune-sitting")
+    assert (prune["wahlperiode"], prune["sitzungnr"]) == (21, 90)
+    assert prune["keep"] == [
+        {"mpInternalId": s["mpInternalId"], "speechIndex": s["speechIndex"]}
+        for s in upserted["speeches"]
+    ], "the prune keeps exactly the parse just upserted, never a subset"
+    assert loader.paths.index("speeches") < loader.paths.index("speeches/prune-sitting")
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert any(note.startswith("21/90 revised") for note in stage.notes)
+
+
+def test_a_first_ingest_is_not_reported_as_a_revision(tmp_path) -> None:
+    dip = ProtocolDIP([protocol_meta("2026-12-02T10:26:47+01:00", xml_hash="first")])
+    pipeline, loader, report = speech_pipeline(tmp_path, dip, SyncState())
+
+    pipeline.load_speeches(report, since=None)
+
+    assert loader.posted("speeches/prune-sitting"), "pruning is harmless on a first ingest"
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert not any("revised" in note for note in stage.notes)
+
+
+def test_the_loader_refuses_to_prune_a_sitting_to_nothing() -> None:
+    """An empty parse is an unreadable or unresolved protocol, not a sitting
+    without speeches — pruning on it would erase the sitting."""
+    import pytest
+
+    loader = ConvexLoader("https://example.convex.site", "k", dry_run=True)
+    with pytest.raises(ValueError):
+        loader.prune_sitting_speeches(21, 108, [])
+
+
 # -- core vs optional (ENG-306) -------------------------------------------
 
 
