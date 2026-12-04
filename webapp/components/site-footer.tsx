@@ -59,6 +59,15 @@ export function SiteFooter() {
             >
               {t("nav.about")}
             </Link>
+            {/* The Impressum, on every page: § 5 DDG asks for it to be easily
+                recognisable and always reachable, which is what a footer link
+                is for. */}
+            <Link
+              href="/impressum"
+              className="rounded-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {t("footer.imprint")}
+            </Link>
             <a
               href={BUNDESTAG_OPEN_DATA_URL}
               target="_blank"

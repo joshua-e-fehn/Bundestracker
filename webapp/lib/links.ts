@@ -109,3 +109,15 @@ export const ABGEORDNETENWATCH_URL = "https://www.abgeordnetenwatch.de"
 /** This app's source. The scoring is an editorial weighting (lib/scoring.ts),
  * so "read the code" is part of the offer rather than a courtesy. */
 export const REPO_URL = "https://github.com/joshua-e-fehn/Bundestracker"
+
+/**
+ * The DIP terms of use — the licence the Bundestag's open data is used under
+ * (§10 of docs/api-research.md, which takes it from the API spec's
+ * `termsOfService`). Percent-encoded because the path segment is `über-dip`.
+ * Linked from the Impressum's data-sources section.
+ */
+export const DIP_TERMS_URL = "https://dip.bundestag.de/%C3%BCber-dip/nutzungsbedingungen"
+
+/** CC0 1.0, the dedication abgeordnetenwatch states in every API response's
+ * `meta` block (§10 of docs/api-research.md). */
+export const CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/deed.de"

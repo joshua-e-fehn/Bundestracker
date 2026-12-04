@@ -53,6 +53,13 @@ import type { NextConfig } from "next"
  * 404 on every auth call in production, from a config entry that reads like
  * dead code.
  */
-const nextConfig: NextConfig = {}
+const nextConfig: NextConfig = {
+  // The English spelling of the Impressum's address, for readers who guess it.
+  // Permanent: /impressum is the one canonical URL in both languages, because
+  // the site has no per-locale routes.
+  async redirects() {
+    return [{ source: "/imprint", destination: "/impressum", permanent: true }]
+  },
+}
 
 export default nextConfig
