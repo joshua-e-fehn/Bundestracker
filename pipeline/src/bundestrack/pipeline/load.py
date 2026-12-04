@@ -421,6 +421,24 @@ class ConvexLoader:
             payload["cursor"] = cursor
         return self._request("POST", "votes/missing-vorgang", payload)
 
+    def vote_sheet_sources(self, wahlperiode: int) -> list[dict[str, Any]] | None:
+        """Every stored ballot in a period with the XLSX URL it came from.
+
+        `[{sitzungnr, abstimmnr, sourceUrl}]`, from `votes/sources`. What lets
+        `load_votes` tell an unchanged ballot from one whose workbook the
+        Bundestag re-published under a new URL without downloading either
+        (ENG-304).
+
+        None in a dry run rather than an empty list: "nothing is stored" and
+        "the deployment was not asked" must not look alike, because the first
+        makes every listed ballot new and the second must fall back to the
+        key-based early stop.
+        """
+        if self.dry_run:
+            return None
+        response = self._request("POST", "votes/sources", {"wahlperiode": wahlperiode})
+        return list(response.get("sheets", []))
+
     def patch_vote_vorgang(
         self, wahlperiode: int, patches: Sequence[dict[str, Any]]
     ) -> dict[str, int]:

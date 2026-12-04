@@ -5,6 +5,8 @@ import {
   BUNDESTAG_OPEN_DATA_URL,
   BUNDESTAG_SWITCHBOARD,
   BUNDESTAG_SWITCHBOARD_TEL,
+  CC0_URL,
+  DIP_TERMS_URL,
   DIP_URL,
   REPO_URL,
 } from "./links"
@@ -124,6 +126,8 @@ describe("the outbound front doors", () => {
     BUNDESTAG_MPS_URL,
     ABGEORDNETENWATCH_URL,
     REPO_URL,
+    DIP_TERMS_URL,
+    CC0_URL,
   }
 
   for (const [name, url] of Object.entries(PAGES)) {

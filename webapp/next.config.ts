@@ -79,6 +79,12 @@ process.env[BUILD_INFO_CACHE] ??= JSON.stringify(resolveBuildInfo(process.env, g
 const build: BuildInfo = JSON.parse(process.env[BUILD_INFO_CACHE])
 
 const nextConfig: NextConfig = {
+  // The English spelling of the Impressum's address, for readers who guess it.
+  // Permanent: /impressum is the one canonical URL in both languages, because
+  // the site has no per-locale routes.
+  async redirects() {
+    return [{ source: "/imprint", destination: "/impressum", permanent: true }]
+  },
   env: {
     NEXT_PUBLIC_GIT_SHA: build.sha,
     NEXT_PUBLIC_GIT_DIRTY: String(build.dirty),

@@ -1377,6 +1377,7 @@ const de = {
   "footer.dataSource": "Datenquelle",
   "footer.dataSourceName": "Deutscher Bundestag — Open Data",
   "footer.sourceCode": "Quellcode",
+  "footer.imprint": "Impressum",
   "footer.builtBy": "Erstellt von Joshua Fehn",
   "footer.disclaimer":
     "Kein offizielles Angebot des Deutschen Bundestages. Alle Angaben stammen aus öffentlich zugänglichen amtlichen Daten.",
@@ -2005,6 +2006,37 @@ const de = {
   "about.questions.body":
     "Fehler in den Daten und Einwände gegen die Methodik gehören ins öffentliche Repository. Beides ist willkommen: Eine Kennzahl, die niemand prüfen kann, ist keine.",
   "about.questions.cta": "Zum Quellcode",
+
+  // Der Verweis aus dem Datenschutz-Abschnitt auf das Impressum: wer nach
+  // Datenschutz fragt, fragt als Nächstes, wer verantwortlich ist.
+  "about.privacy.imprintLink": "Anbieterkennzeichnung und Kontakt: Impressum",
+
+  // --- Impressum (/impressum) ---
+  //
+  // Die Angaben zur Person kommen ausschließlich aus Umgebungsvariablen
+  // (lib/imprint.ts) — hier stehen nur die Überschriften und die festen Texte.
+  "imprint.title": "Impressum",
+  "imprint.subtitle": "Anbieterkennzeichnung und rechtliche Hinweise zu Bundestracker.",
+  "imprint.provider.title": "Angaben gemäß § 5 DDG",
+  "imprint.contact.title": "Kontakt",
+  "imprint.contact.email": "E-Mail",
+  "imprint.contact.phone": "Telefon",
+  "imprint.mstv.title": "Verantwortlich für den Inhalt nach § 18 Abs. 2 MStV",
+  "imprint.notConfigured.title": "Impressum noch nicht eingerichtet",
+  "imprint.notConfigured.body":
+    "Für diese Bereitstellung sind die Angaben zum Anbieter noch nicht hinterlegt. Sie werden nicht erfunden, sondern aus der Konfiguration gelesen. Es fehlen:",
+  "imprint.sources.title": "Datenquellen und Lizenzen",
+  "imprint.sources.bundestag":
+    "Alle amtlichen Angaben stammen vom Deutschen Bundestag: aus dem Dokumentations- und Informationssystem für Parlamentsmaterialien (DIP), den Plenarprotokollen, den Listen der namentlichen Abstimmungen und den MdB-Stammdaten des Open-Data-Angebots. Es gelten die Nutzungsbedingungen des DIP; Quelle ist der Deutsche Bundestag.",
+  "imprint.sources.aw":
+    "Ergänzende Angaben zu den Abgeordneten stammen von abgeordnetenwatch.de und stehen unter CC0 1.0 (gemeinfrei).",
+  "imprint.sources.photos":
+    "Porträtfotos der Abgeordneten werden vom Bundestag eingebunden, nicht kopiert, und tragen jeweils den Namen der Urheberin oder des Urhebers.",
+  "imprint.sources.dipTerms": "Nutzungsbedingungen des DIP",
+  "imprint.sources.cc0": "CC0 1.0",
+  "imprint.links.title": "Haftung für Links",
+  "imprint.links.body":
+    "Diese Website enthält Links zu externen Websites Dritter, auf deren Inhalte kein Einfluss besteht. Für diese fremden Inhalte ist stets der jeweilige Anbieter oder Betreiber verantwortlich. Die verlinkten Seiten wurden zum Zeitpunkt der Verlinkung auf mögliche Rechtsverstöße überprüft; rechtswidrige Inhalte waren nicht erkennbar. Werden Rechtsverletzungen bekannt, werden die betreffenden Links umgehend entfernt.",
 
   "homeC.claimIntro":
     "Jede Zahl auf dieser Seite steht für ein Dokument des Deutschen Bundestages. Was nicht dokumentiert ist, steht hier nicht.",
@@ -3206,6 +3238,7 @@ const en: Dictionary = {
   "footer.dataSource": "Data source",
   "footer.dataSourceName": "Deutscher Bundestag — Open Data",
   "footer.sourceCode": "Source code",
+  "footer.imprint": "Legal notice",
   "footer.builtBy": "Built by Joshua Fehn",
   "footer.disclaimer":
     "Not an official service of the German Bundestag. All figures come from publicly available official data.",
@@ -3665,6 +3698,32 @@ const en: Dictionary = {
   "about.questions.body":
     "Errors in the data and objections to the methodology belong in the public repository. Both are welcome: a measure nobody can check is not one.",
   "about.questions.cta": "View the source code",
+
+  "about.privacy.imprintLink": "Provider identification and contact: legal notice",
+
+  // --- Legal notice (/impressum) ---
+  "imprint.title": "Legal notice",
+  "imprint.subtitle": "Provider identification and legal information about Bundestracker.",
+  "imprint.provider.title": "Information pursuant to § 5 DDG",
+  "imprint.contact.title": "Contact",
+  "imprint.contact.email": "Email",
+  "imprint.contact.phone": "Phone",
+  "imprint.mstv.title": "Responsible for content pursuant to § 18(2) MStV",
+  "imprint.notConfigured.title": "Legal notice not yet configured",
+  "imprint.notConfigured.body":
+    "The provider details have not been set for this deployment yet. They are never invented; they are read from the configuration. Missing:",
+  "imprint.sources.title": "Data sources and licences",
+  "imprint.sources.bundestag":
+    "All official information comes from the German Bundestag: the parliamentary documentation system (DIP), the plenary protocols, the named-vote lists and the MdB-Stammdaten of its open data service. The DIP terms of use apply; the source is the Deutscher Bundestag.",
+  "imprint.sources.aw":
+    "Supplementary information about members comes from abgeordnetenwatch.de and is released under CC0 1.0 (public domain).",
+  "imprint.sources.photos":
+    "Members' portrait photographs are embedded from the Bundestag, not copied, and each carries its photographer's credit.",
+  "imprint.sources.dipTerms": "DIP terms of use",
+  "imprint.sources.cc0": "CC0 1.0",
+  "imprint.links.title": "Liability for links",
+  "imprint.links.body":
+    "This website contains links to external third-party websites whose content is outside our control. The respective provider or operator is always responsible for that content. The linked pages were checked for possible legal violations when the link was made, and no unlawful content was apparent. Links will be removed promptly if any infringement becomes known.",
 
   "homeC.claimIntro":
     "Every figure on this page stands for a document of the German Bundestag. What is not on the record is not here.",

@@ -53,7 +53,7 @@ def test_help_lists_every_command(runner: CliRunner) -> None:
     result = runner.invoke(cli, ["--help"])
 
     assert result.exit_code == 0
-    for command in ("init", "sync", "backfill", "scores", "status"):
+    for command in ("init", "sync", "backfill", "scores", "status", "repair-vote-sources"):
         assert command in result.output
 
 

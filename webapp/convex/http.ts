@@ -281,9 +281,17 @@ ingestionRoute("votes/backfill-vorgang", internal.votes.backfillVoteSheetVorgang
 pipelineQueryRoute("votes/missing-vorgang", internal.votes.voteSheetsMissingVorgang)
 
 /**
+ * Each stored ballot's XLSX URL for one period — read by the daily sync to
+ * notice a workbook the Bundestag re-published under a new URL without
+ * downloading every unchanged sheet (ENG-304), and by `repair-vote-sources`.
+ * Read-only. See convex/votes.ts:voteSheetSources.
+ */
+pipelineQueryRoute("votes/sources", internal.votes.voteSheetSources)
+
+/**
  * The ENG-303 outcome backfill: ballots stored with an empty `result`, and the
- * patch that fills one from DIP's `beschlusstenor`. Same contract as the pair
- * above — only an empty outcome is ever written, never a blank one, and a
+ * patch that fills one from DIP's `beschlusstenor`. Same contract as the
+ * vorgang pair above — only an empty outcome is ever written, never a blank one, and a
  * differing stored outcome is reported as a conflict and left alone.
  */
 pipelineQueryRoute("votes/missing-result", internal.votes.voteSheetsMissingResult)
