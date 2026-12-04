@@ -22,7 +22,7 @@ import { type QueryCtx, query } from "./_generated/server"
 import { monthWindow } from "./activityScores"
 import { pageLimit } from "./lib/ingest"
 import { literalUnion } from "./lib/validators"
-import { photoFields } from "./mps"
+import { periodRoster, photoFields } from "./mps"
 import { scoreBreakdown } from "./schema"
 // The group-line rule, imported rather than restated — see `windowDissent`.
 import { dissentFlagsFor, tallyByGroup } from "./votes"
@@ -145,24 +145,6 @@ function paged<T>(rows: T[], offset: number, limit: number) {
 
 // --- roster join ----------------------------------------------------------
 
-/**
- * The roster for one period, by `internalId`.
- *
- * Read once per query and shared by every row, rather than `mpLabel` per score.
- * `mpLabel` is the right tool for a handful of rows and the wrong one for 630 —
- * it is an indexed lookup each, so a leaderboard would issue 630 of them where
- * one full scan of a 630-row table does. The extra fields (`party`,
- * `federalState`, `birthDate`) are what the filters need and `mpLabel` does not
- * return.
- */
-async function roster(ctx: QueryCtx, wahlperiode: number): Promise<Map<string, Doc<"mps">>> {
-  const rows = await ctx.db
-    .query("mps")
-    .withIndex("by_wahlperiode_and_fraktion", (q) => q.eq("wahlperiode", wahlperiode))
-    .collect()
-  return new Map(rows.map((mp) => [mp.internalId, mp]))
-}
-
 type Filters = { fraktion?: string; state?: string; ageGroup?: AgeGroup }
 
 /**
@@ -223,7 +205,7 @@ async function scoredRoster(
         q.eq("wahlperiode", wahlperiode).eq("month", month),
       )
       .collect(),
-    roster(ctx, wahlperiode),
+    periodRoster(ctx, wahlperiode),
   ])
 
   const nowMs = Date.now()
@@ -624,7 +606,7 @@ export const getCrossPartyRankings = query({
   }),
   handler: async (ctx, args) => {
     const scope = args.scope ?? "period"
-    const mps = await roster(ctx, args.wahlperiode)
+    const mps = await periodRoster(ctx, args.wahlperiode)
     const nowMs = Date.now()
 
     const { counts, ballotsExamined } =
