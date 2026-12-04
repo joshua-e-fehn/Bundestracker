@@ -31,14 +31,20 @@ something to members. So the trap is pinned directly:
 
 from __future__ import annotations
 
+import httpx
+import pytest
+
+from bundestrack.api.base import RateLimited
 from bundestrack.api.mp_profiles import (
     SITE_WIDE_SOCIALS,
     BiographyParser,
+    ListingUnreadable,
+    MPProfileClient,
     absolute,
     parse_biography,
     parse_listing,
 )
-from tests.conftest import fixture_text
+from tests.conftest import fixture_text, mock_client
 
 
 def biography() -> str:
@@ -46,37 +52,109 @@ def biography() -> str:
 
 
 # --- the listing ----------------------------------------------------------
+#
+# `ajax_list_page.html` is the first three cards of the live listing, fetched
+# 2026-12-04 after the CMS redesign. `ajax_list_page_2026-07.html` is the old
+# markup, kept so the failure it caused stays pinned (ENG-327).
+
+
+def listing_client(*pages: httpx.Response) -> tuple[MPProfileClient, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+    responses = iter(pages)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return next(responses)
+
+    return MPProfileClient(client=mock_client(handler)), seen
+
+
+def page(body: str, *, hits: int = 640) -> httpx.Response:
+    return httpx.Response(200, text=body, headers={"hits-count": str(hits)})
 
 
 def test_the_listing_yields_a_named_portrait_with_its_credit() -> None:
     """The unit the listing exists to give: a name, a face, and the credit that
     makes the face usable. `credit` is required on `MPPortrait` because these
     images are photographer-credited rather than open-licensed (§6.5)."""
-    parser = parse_listing(fixture_text("mp_profiles", "ajax_list_page.html"))
+    entries = parse_listing(fixture_text("mp_profiles", "ajax_list_page.html"))
 
-    assert parser.entries
-    abdi = parser.entries[0]
-    assert abdi.printed_name == "Abdi, Sanae"
-    assert abdi.profile_url.endswith("/abgeordnete/biografien/A/abdi_sanae-1043330")
+    assert [entry.printed_name for entry in entries] == [
+        "Abdi, Sanae",
+        "Abraham, Knut",
+        "Achelwilm, Doris",
+    ]
+    abdi = entries[0]
+    assert (
+        abdi.profile_url == "https://www.bundestag.de/abgeordnete/biografien/A/abdi_sanae-1043330"
+    )
+    assert abdi.fraktion == "SPD"
     assert abdi.portrait is not None
     assert abdi.portrait.credit == "Sanae Abdi/SPD-Fraktion"
-    # `data-img-md-retina`, never `src` — `src` holds a grey placeholder, so a
-    # parser reading it gets 639 identical images and no error to notice.
+    # The `1x` candidate of the first `<source>`, never `<img src>`: `src`
+    # holds a grey placeholder, so a parser reading it gets 640 identical
+    # images and no error to notice.
+    assert "/3x4/282/376/" in abdi.portrait.url
     assert abdi.portrait.url.endswith("/abdi_sanae.jpg")
-    assert "Image3x4_small.png" not in abdi.portrait.url
+    assert all(entry.portrait for entry in entries)
+    assert "Image3x4.png" not in abdi.portrait.url
 
 
-def test_the_listing_publishes_its_own_total() -> None:
-    """`data-hits` is what makes `iter_profiles`' stop condition arithmetic
-    rather than a guess about when an empty page means the end."""
-    assert parse_listing(fixture_text("mp_profiles", "ajax_list_page.html")).total == 639
+def test_the_pre_redesign_markup_parses_to_nothing() -> None:
+    """The cause of ENG-327: on the old markup this parser finds no cards. That
+    is fine for the parser. It is `iter_profiles` that must refuse to treat
+    it as an empty chamber, which is the next test."""
+    assert parse_listing(fixture_text("mp_profiles", "ajax_list_page_2026-07.html")) == []
 
 
-def test_an_exhausted_listing_yields_nothing_rather_than_raising() -> None:
-    """Past the end the endpoint answers a valid, empty fragment. That is the
-    safety net behind the `data-hits` arithmetic, so it must parse cleanly."""
-    parser = parse_listing(fixture_text("mp_profiles", "ajax_list_empty.html"))
-    assert parser.entries == []
+def test_an_unreadable_listing_raises_rather_than_reporting_no_mps(no_pacing: None) -> None:
+    """A 200 that parses to nothing is how every daily sync from 2026-10-21 on
+    reported "0 listed MPs" with a success outcome. It must raise."""
+    client, _ = listing_client(page(fixture_text("mp_profiles", "ajax_list_page_2026-07.html")))
+
+    with pytest.raises(ListingUnreadable, match="hits-count: 640"):
+        list(client.iter_profiles())
+
+
+def test_a_waf_challenge_on_the_listing_raises_rather_than_reporting_no_mps(
+    no_pacing: None,
+) -> None:
+    """The other way the listing can come back empty. The transport raises
+    `RateLimited` once its retries run out, and that must reach the caller."""
+    challenge = httpx.Response(
+        303,
+        headers={"location": "/.enodia/challenge?redirect=%2Fajax%2Ffilterlist%2Fde%2Fabgeordnete"},
+    )
+    client, seen = listing_client(*[challenge] * 6)
+
+    with pytest.raises(RateLimited):
+        list(client.iter_profiles())
+    assert len(seen) == 6
+
+
+def test_the_listing_strides_by_what_came_back_and_stops_on_the_total(no_pacing: None) -> None:
+    """The server serves 12 a page whatever `limit` asks for, so the offset
+    advances by the entries returned. The `hits-count` header ends the walk."""
+    body = fixture_text("mp_profiles", "ajax_list_page.html")
+    client, seen = listing_client(page(body, hits=6), page(body, hits=6))
+
+    entries = list(client.iter_profiles())
+
+    assert len(entries) == 6
+    assert [request.url.params["offset"] for request in seen] == ["0", "3"]
+
+
+def test_an_exhausted_listing_ends_the_walk(no_pacing: None) -> None:
+    """Past the end the endpoint answers a 200 with an empty body (fetched
+    live at offset 700). After a non-empty page, that is the end and not an
+    error."""
+    client, seen = listing_client(
+        page(fixture_text("mp_profiles", "ajax_list_page.html")),
+        page(fixture_text("mp_profiles", "ajax_list_empty.html")),
+    )
+
+    assert len(list(client.iter_profiles())) == 3
+    assert len(seen) == 2
 
 
 # --- the biography page ---------------------------------------------------

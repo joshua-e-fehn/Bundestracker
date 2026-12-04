@@ -668,6 +668,32 @@ def test_one_unreadable_biography_page_does_not_end_the_stage() -> None:
     assert any("retry next sync" in note for note in stage.notes)
 
 
+def test_a_failed_portrait_listing_degrades_the_run_and_keeps_stored_portraits() -> None:
+    """ENG-327: the listing went unreadable and every sync said "0 listed
+    MPs" as a success. A failed listing now fails the (optional) stage, which
+    degrades the run. The roster post still goes out without portrait keys, so
+    the stored `photoUrl`/`photoCredit` are not erased (see ab46e85)."""
+
+    class UnreadableProfiles(StubProfiles):
+        def iter_profiles(self, **kwargs):
+            raise BundestagAPIError("The MP listing parsed to no MPs")
+
+    pipeline, loader = build(profiles=UnreadableProfiles())
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_enrichment(report)
+
+    stage = report.stages[-1]
+    assert stage.name == "enrichment"
+    assert not stage.ok
+    assert "stored portraits kept" in (stage.error or "")
+    assert report.outcome == "degraded"
+    rows = [row for call in loader.posted("mps") for row in call["mps"]]
+    assert rows, "the roster post still runs, carrying the other enrichment"
+    assert all("photoUrl" not in row and "photoCredit" not in row for row in rows)
+
+
 def test_an_uncredited_portrait_never_reaches_the_row() -> None:
     """§6.5: these are photographer-credited works, not open-licensed ones, so
     showing the credit is the licence condition. A portrait without one is

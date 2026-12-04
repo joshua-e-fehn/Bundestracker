@@ -74,7 +74,7 @@ from collections.abc import Iterator
 from html.parser import HTMLParser
 from typing import Any
 
-from bundestrack.api.base import BundestagClient
+from bundestrack.api.base import BundestagAPIError, BundestagClient
 from bundestrack.models.enrichment import (
     MPContact,
     MPPortrait,
@@ -131,9 +131,10 @@ PROFILES_HEADING = "profile im internet"
 #: The parentheses and the symbol are chrome; the name inside is the credit.
 _CREDIT = re.compile(r"^\(?\s*(?:©|&copy;)\s*(.*?)\s*\)?$", re.S)
 
-#: `data-hits="639"` on the listing's header div — the total, which is what
-#: makes the stop condition arithmetic rather than a guess.
-_HITS = re.compile(r'data-hits="(\d+)"')
+#: The response header carrying the listing's total — `hits-count: 640`.
+#: Until the 2026 redesign this was `data-hits` in the body; it is now a header
+#: only, next to `loaded-count` (the entries on this page).
+HITS_HEADER = "hits-count"
 
 
 def absolute(url: str | None) -> str | None:
@@ -151,39 +152,69 @@ def absolute(url: str | None) -> str | None:
     return f"{BASE_URL}/{url.lstrip('/')}"
 
 
+class ListingUnreadable(BundestagAPIError):
+    """The MP listing answered, but nothing in it parsed as an MP.
+
+    Raised rather than treated as the end of the listing. The listing always
+    has ~640 entries, so an empty first page is never the real answer: it is a
+    markup change, a WAF body that came back 200, or a moved endpoint. Before
+    this was raised, the CMS redesign turned every daily sync into "0 listed
+    MPs" for months with every run reporting success (ENG-327).
+    """
+
+
+#: Teaser blocks whose next `<p>` carries a field, keyed by the block's class.
+_TEXT_BLOCKS = {
+    "e-teaserCardProfile__title": "name",
+    "e-teaserCardProfile__text": "fraktion",
+    "e-pictureCompact__infoText": "credit",
+}
+
+
+def _srcset_1x(srcset: str) -> str | None:
+    """The `1x` candidate of a `srcset`, or its first one if none is marked."""
+    candidates = [part.split() for part in srcset.split(",") if part.strip()]
+    for candidate in candidates:
+        if len(candidate) > 1 and candidate[1] == "1x":
+            return candidate[0]
+    return candidates[0][0] if candidates else None
+
+
 class MPListParser(HTMLParser):
     """Pulls MP teasers out of the listing fragment.
 
     `html.parser` rather than BeautifulSoup or lxml, matching `VoteListParser`
-    in api/votes.py: the fragment is a flat sequence of teaser `<div>`s and a
+    in api/votes.py: the fragment is a flat sequence of teaser cards and a
     streaming parser reads it without another dependency.
 
-    One entry per `bt-slide-content`. Within a teaser:
+    One entry per `<article class="e-teaserCardProfile">`. This is the markup
+    the Bundestag's CMS redesign introduced, which went live some time between
+    2026-07-31 and 2026-10-21 (ENG-327). Within a card:
 
-    - the anchor's `href` is the biography page and its `title` is the printed
-      name in `"Nachname, Vorname"` form;
-    - `data-img-md-retina` on the `<img>` is the portrait. That attribute rather
-      than `src`, which holds a grey placeholder — the real image is loaded by
-      script from the `data-img-*` set, so a parser reading `src` gets 639
-      identical placeholders and no error;
-    - the credit is the second `<p>` inside `bt-bild-info-dialogue`.
+    - the `e-teaserCardProfile__link` anchor's `href` is the biography page;
+    - the `<p>` in `e-teaserCardProfile__title` is the printed name, in
+      `"Nachname, Vorname"` form, and the one in `e-teaserCardProfile__text`
+      is the Fraktion;
+    - the portrait is the first `<source srcset>` in the `<picture>`, taking its
+      `1x` candidate (282×376). Never the `<img src>`, which is a grey
+      placeholder: a parser reading `src` gets 640 identical images and no error;
+    - the credit is the `<p>` carrying the © inside `e-pictureCompact__infoText`.
+      The other `<p>` there is the MP's name.
     """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.entries: list[MPProfileLink] = []
-        self.total: int | None = None
         self._teaser: dict[str, Any] | None = None
-        self._depth = 0
+        self._block: str | None = None
         self._capture: str | None = None
         self._buffer: list[str] = []
-        self._in_credit_block = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         classes = (attributes.get("class") or "").split()
 
-        if "bt-slide-content" in classes:
+        if tag == "article" and "e-teaserCardProfile" in classes:
             self._teaser = {
                 "name": None,
                 "url": None,
@@ -191,32 +222,20 @@ class MPListParser(HTMLParser):
                 "credit": None,
                 "fraktion": None,
             }
-            self._depth = 0
-            self._in_credit_block = False
+            self._block = None
+            return
         if self._teaser is None:
             return
 
         if tag == "div":
-            self._depth += 1
-            if "bt-bild-info-dialogue" in classes:
-                self._in_credit_block = True
-        elif tag == "a" and self._teaser["url"] is None:
+            self._block = next((_TEXT_BLOCKS[c] for c in classes if c in _TEXT_BLOCKS), None)
+        elif tag == "a" and "e-teaserCardProfile__link" in classes:
             self._teaser["url"] = absolute(attributes.get("href"))
-            # The anchor's own `title` is the printed name; the `<h3>` inside
-            # carries the same string, but the attribute is available before any
-            # nesting and cannot be confused with the Fraktion line below it.
-            self._teaser["name"] = (attributes.get("title") or "").strip() or None
-        elif tag == "img" and self._teaser["image"] is None:
-            self._teaser["image"] = absolute(
-                attributes.get("data-img-md-retina") or attributes.get("data-img-md-normal")
-            )
-        elif tag == "p":
-            if self._in_credit_block:
-                self._capture = "credit"
-                self._buffer = []
-            elif "bt-person-fraktion" in classes:
-                self._capture = "fraktion"
-                self._buffer = []
+        elif tag == "source" and self._teaser["image"] is None:
+            self._teaser["image"] = absolute(_srcset_1x(attributes.get("srcset") or ""))
+        elif tag == "p" and self._block:
+            self._capture = self._block
+            self._buffer = []
 
     def handle_data(self, data: str) -> None:
         if self._capture:
@@ -233,19 +252,16 @@ class MPListParser(HTMLParser):
                 # The credit is the one carrying the ©.
                 if (match := _CREDIT.match(text)) and match.group(1):
                     self._teaser["credit"] = match.group(1)
-            elif text and self._teaser["fraktion"] is None:
-                self._teaser["fraktion"] = text
+            elif text and self._teaser[self._capture] is None:
+                self._teaser[self._capture] = text
             self._capture = None
             self._buffer = []
-        elif tag == "div":
-            if self._in_credit_block:
-                self._in_credit_block = False
-            self._depth -= 1
-            if self._depth <= 0:
-                self._flush()
+        elif tag == "article":
+            self._flush()
 
     def _flush(self) -> None:
         teaser, self._teaser = self._teaser, None
+        self._block = None
         if teaser is None or not teaser["name"] or not teaser["url"]:
             return
         portrait = None
@@ -268,11 +284,6 @@ class MPListParser(HTMLParser):
                 fraktion=teaser["fraktion"],
             )
         )
-
-    def feed(self, data: str) -> None:  # type: ignore[override]
-        if match := _HITS.search(data):
-            self.total = int(match.group(1))
-        super().feed(data)
 
 
 class BiographyParser(HTMLParser):
@@ -377,15 +388,11 @@ class BiographyParser(HTMLParser):
         )
 
 
-def parse_listing(html: str) -> MPListParser:
-    """Parse one page of the MP listing.
-
-    Returns the parser rather than just its entries, because `total` is needed
-    for the stop condition and lives on the same object.
-    """
+def parse_listing(html: str) -> list[MPProfileLink]:
+    """Parse one page of the MP listing into its entries."""
     parser = MPListParser()
     parser.feed(html)
-    return parser
+    return parser.entries
 
 
 def parse_biography(html: str) -> MPContact:
@@ -411,39 +418,60 @@ class MPProfileClient(BundestagClient):
     ) -> Iterator[MPProfileLink]:
         """Every MP in the listing, with their portrait.
 
-        Stops on `data-hits`, falling back to an empty page. The vote listing
-        answers past its end with an empty fragment rather than an error
-        (api/votes.py), and this endpoint is the same machinery — but it also
-        publishes the total, so the arithmetic runs first and the empty page is
-        the safety net.
+        Stops on the `hits-count` response header, falling back to an empty
+        page. Past its end the listing answers an empty 200 rather than an
+        error (as the vote listing does, api/votes.py), but it also publishes
+        the total, so the arithmetic runs first and the empty page is the
+        safety net.
+
+        ⚠ **An empty listing raises `ListingUnreadable`; it is not "no MPs".**
+        The chamber always has members, so a walk that yields nothing means
+        this parser no longer reads the page. Returning quietly is how the CMS
+        redesign gave every daily sync "0 listed MPs" with a success outcome,
+        and no new member got a portrait (ENG-327). A WAF challenge already
+        raises `RateLimited` from `request`.
 
         ⚠ **The offset advances by what came back, not by what was asked for.**
         The server caps the page at 12 and ignores `limit` entirely — it
-        answers `data-limit="12"` to a request for 24, 50 or 100 alike. Striding
+        answers `loaded-count: 12` to a request for 24, 50 or 100 alike. Striding
         by the requested `limit` therefore skips every page the server did not
         fill: measured live on 2026-07-27, `limit=24` walked offsets 0, 24,
         48 … and returned **324 of 639** MPs, silently, because each response
-        was a valid non-empty page and `data-hits` never disagreed. Advancing by
-        `len(parser.entries)` makes the stride the server's, whatever it decides
+        was a valid non-empty page and the total never disagreed. Advancing by
+        the number of entries makes the stride the server's, whatever it decides
         that is.
         """
         offset = 0
         seen = 0
         total: int | None = None
         while seen < max_entries:
-            parser = parse_listing(
-                self.get_text(AJAX_LIST_URL, params={"limit": limit, "offset": offset})
-            )
-            if parser.total is not None:
-                total = parser.total
-            if not parser.entries:
-                return
-            for entry in parser.entries:
+            response = self.request("GET", AJAX_LIST_URL, params={"limit": limit, "offset": offset})
+            hits = response.headers.get(HITS_HEADER, "").strip()
+            if hits.isdigit():
+                total = int(hits)
+            entries = parse_listing(response.text)
+            if not entries:
+                break
+            for entry in entries:
                 yield entry
                 seen += 1
-            offset += len(parser.entries)
+            offset += len(entries)
             if total is not None and seen >= total:
-                return
+                break
+
+        if seen == 0:
+            raise ListingUnreadable(
+                f"The MP listing at {AJAX_LIST_URL} parsed to no MPs "
+                f"({HITS_HEADER}: {total if total is not None else 'absent'}). "
+                "The markup has probably changed; see MPListParser."
+            )
+        if total is not None and seen < total:
+            logger.warning(
+                "The MP listing stopped at %d of the %d MPs it reports — portraits for the "
+                "rest are not refreshed this run.",
+                seen,
+                total,
+            )
 
     def fetch_contact(self, profile_url: str) -> MPContact:
         """One MP's contact block.
