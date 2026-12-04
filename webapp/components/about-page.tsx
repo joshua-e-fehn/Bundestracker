@@ -54,7 +54,7 @@ import { cn } from "@/lib/utils"
  * `scroll-mt` because the header is sticky: without it an in-page jump lands
  * with the heading underneath the bar.
  */
-function Section({
+export function Section({
   id,
   titleKey,
   children,
@@ -80,7 +80,7 @@ function Section({
 /** Body copy. `max-w-prose` caps the measure independently of the container, so
  * a paragraph stays readable even where the definition list beside it runs the
  * full width of the page. */
-function Prose({ children }: { children: React.ReactNode }) {
+export function Prose({ children }: { children: React.ReactNode }) {
   return <p className="max-w-prose text-sm leading-relaxed">{children}</p>
 }
 
@@ -186,7 +186,7 @@ function Definition({
 /** An outbound link, marked as one. The icon is `aria-hidden` — "opens in a new
  * tab" is carried by `target`, and an announced "external link" per item would
  * be read four times in the sources list. */
-function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+export function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
   return (
     <a
       href={href}
@@ -732,6 +732,16 @@ function Privacy() {
       {/* What an account is *for*, from the sign-in page's own string — so the
           two cannot end up promising different things. */}
       <CaveatNote>{t("auth.optionalNotice")}</CaveatNote>
+      {/* Who is responsible is the next question after what is collected. */}
+      <p className="text-sm">
+        <Link
+          href="/impressum"
+          className="inline-flex items-center gap-1.5 rounded-md font-medium underline decoration-border underline-offset-4 outline-none transition-colors hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {t("about.privacy.imprintLink")}
+          <ArrowRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        </Link>
+      </p>
     </Section>
   )
 }

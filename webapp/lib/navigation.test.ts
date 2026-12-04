@@ -65,7 +65,11 @@ describe("the tree covers the site", () => {
     // navigation whose whole premise is that no account is needed would
     // misdescribe the product. Asserted as an exemption rather than skipped, so
     // the list of things not in the nav stays one line long and visible.
-    const NOT_IN_NAV = new Set(["sign-in"])
+    //
+    // `/impressum` is the second: it is a legal notice, not a destination, and
+    // its home is the site footer on every page (components/site-footer.tsx),
+    // which is where German readers look for it.
+    const NOT_IN_NAV = new Set(["sign-in", "impressum"])
     const hrefs = new Set(allNavItems().map((item) => item.href))
 
     for (const segment of routeSegments()) {
