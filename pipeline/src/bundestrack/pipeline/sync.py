@@ -241,6 +241,11 @@ class Pipeline:
         #: are downloaded two stages later. See `transform.ballot_vorgang_index`
         #: for why the key is a tally — the two sources share no id at all.
         self._ballot_vorgaenge: dict[transform.BallotKey, str] = {}
+        #: Set by the roster stage when a quarantined vote-sheet name now
+        #: resolves. The rows behind it are in ballots already stored, which the
+        #: incremental vote walk stops at, so this tells it to walk the whole
+        #: period once instead (ENG-309).
+        self._rewalk_ballots = False
         #: Ballot keys claimed by two different procedures across *any two*
         #: batches of the referral stream. Scoped per run rather than per batch,
         #: because `ballot_vorgang_index` sees only the batch it is called with
@@ -304,6 +309,12 @@ class Pipeline:
         if recovered:
             stage.notes.append(
                 f"{len(recovered)} previously unresolved names now match the roster (§7.3)"
+            )
+        if any(entry.source == "vote-sheet" for entry in recovered):
+            self._rewalk_ballots = True
+            stage.notes.append(
+                "A recovered name was quarantined from a vote sheet — the votes stage "
+                "re-walks every ballot of the period to post the rows it dropped"
             )
 
         payloads = transform.roster_payloads(resolver)
@@ -960,7 +971,7 @@ class Pipeline:
                 continue
 
             key = _ballot_key(sheet)
-            if incremental and key in seen_keys:
+            if incremental and key in seen_keys and not self._rewalk_ballots:
                 # The listing is newest-first, so the first already-stored
                 # ballot means everything after it is stored too.
                 stage.notes.append(f"Reached an already-ingested ballot ({key}) — stopping")
@@ -973,6 +984,21 @@ class Pipeline:
         stage.result = records
         stage.notes.append(str(sheets))
         stage.notes.append(str(events))
+        if records.skipped:
+            # The visible half of the quarantine: these rows are printed on a
+            # published sheet and are not in Convex, so the ballot page will
+            # show fewer member rows than the official tally (ENG-309).
+            held = sorted(
+                {
+                    f"{entry.vorname} {entry.nachname} ({entry.reason})"
+                    for entry in self.state.quarantine.for_source("vote-sheet")
+                    if entry.wahlperiode == self.wahlperiode
+                }
+            )
+            stage.notes.append(
+                f"{records.skipped} vote rows resolve to no WP{self.wahlperiode} mandate and "
+                f"were quarantined, not posted (§7.3): {', '.join(held)}"
+            )
         if skipped_pdf_only:
             stage.notes.append(
                 f"{skipped_pdf_only} ballots are PDF-only (pre-~2012, §4.1) and have no data sheet"
@@ -1017,9 +1043,10 @@ class Pipeline:
                 )
             )
         )
-        records.merge(
-            self.loader.upsert_vote_records(transform.vote_record_payloads(sheet, resolver))
-        )
+        payload = transform.vote_record_payloads(sheet, resolver)
+        posted = self.loader.upsert_vote_records(payload)
+        posted.skipped += len(sheet.records) - len(payload["records"])
+        records.merge(posted)
         events.merge(
             self.loader.add_activity_events(
                 transform.vote_event_payloads(sheet, resolver, title=title)

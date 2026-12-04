@@ -2492,3 +2492,66 @@ def test_load_votes_with_a_populated_map_carries_the_resolved_procedure(tmp_path
 
     (payload,) = [payload for path, payload in loader.payloads if path == "vote-sheets"]
     assert payload["dipVorgangId"] == "333135"
+
+
+# --- ENG-309: unresolved vote rows are reported and, once resolvable, re-posted
+
+
+def test_the_votes_stage_reports_rows_it_did_not_post(tmp_path) -> None:
+    """21/113/1 showed 630 published and 624 member rows, and no run report said
+    so. The fixture sheet's unresolvable rows must reach the stage notes by
+    name, with the reason — that note is what an operator reads."""
+    votes = RealVoteSheetStub([_real_wp21_sheet_link()])
+    pipeline, _ = build(votes=votes, tmp_path=tmp_path)
+    report = RunReport(21, "backfill")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=False)
+
+    (stage,) = [s for s in report.stages if s.name == "votes"]
+    assert stage.result.skipped == 7
+    (note,) = [n for n in stage.notes if "were quarantined, not posted" in n]
+    assert note.startswith("7 vote rows resolve to no WP21 mandate")
+    assert "Knut Abraham (unmatched)" in note
+
+
+def test_an_incremental_sync_rewalks_stored_ballots_once_a_vote_name_recovers(
+    tmp_path,
+) -> None:
+    """The quarantine's promise was "retried on a later sync", but the rows sit
+    in ballots already stored, and the incremental walk stops at the first one.
+    So a recovered name never reached a single past ballot. When the roster
+    stage clears a `vote-sheet` entry, the vote walk must not stop early."""
+    state = SyncState()
+    state.record_ballot(21, "21/90/8")
+    state.quarantine.add(
+        QuarantinedName(
+            source="vote-sheet", nachname="Stetten", vorname="Christian", wahlperiode=21
+        )
+    )
+    votes = RealVoteSheetStub([_real_wp21_sheet_link(), _real_wp21_sheet_link()])
+    pipeline, loader = build(votes=votes, state=state, tmp_path=tmp_path)
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert len(votes.fetched) == 2, "the walk must not stop at the stored ballot"
+    posted = loader.posted("vote-records")
+    assert posted and any(r["mpInternalId"] == "bt-11003639" for r in posted[0]["records"])
+
+
+def test_an_incremental_sync_still_stops_at_a_stored_ballot_when_nothing_recovered(
+    tmp_path,
+) -> None:
+    state = SyncState()
+    state.record_ballot(21, "21/90/8")
+    votes = RealVoteSheetStub([_real_wp21_sheet_link(), _real_wp21_sheet_link()])
+    pipeline, loader = build(votes=votes, state=state, tmp_path=tmp_path)
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert len(votes.fetched) == 1
+    assert loader.posted("vote-records") == []
