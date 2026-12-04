@@ -126,6 +126,8 @@ bun run build          # production build; deploys Convex if CONVEX_DEPLOY_KEY i
                        #   and falls back to placeholder Convex URLs if none are set
 bun run build:full     # always deploys Convex first — no placeholder fallback,
                        #   because a build that deploys must name a real deployment
+                       #   ⚠ neither build script is how production is released:
+                       #   use scripts/deploy-prod.sh (docs/operations/release-and-rollback.md)
 bun run lint           # Biome lint
 bun run format         # Biome format
 bun run check          # Biome format + safe fixes + organise imports
