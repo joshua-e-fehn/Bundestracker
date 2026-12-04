@@ -1382,6 +1382,12 @@ const de = {
   // or an activityEvents query that returned null. Rendered rather than
   // hidden so the line's absence never reads as "brand new data".
   "footer.dataAsOfUnknown": "Daten Stand: unbekannt",
+  // The frontend build's commit, beside the data freshness line. Both are
+  // provenance: what code is serving the page, and how recent its data is.
+  // `{sha}` is the 7-character abbreviation. See components/build-version.tsx.
+  "footer.version": "Version {sha}",
+  "footer.versionTitle": "Frontend-Build aus Commit {sha}",
+  "footer.versionUnknown": "Version unbekannt",
 
   // --- seating map ---
   "seating.title": "Sitzverteilung",
@@ -3144,6 +3150,9 @@ const en: Dictionary = {
     "Not an official service of the German Bundestag. All figures come from publicly available official data.",
   "footer.dataAsOf": "Data as of: {when}",
   "footer.dataAsOfUnknown": "Data as of: unknown",
+  "footer.version": "Version {sha}",
+  "footer.versionTitle": "Frontend build from commit {sha}",
+  "footer.versionUnknown": "Version unknown",
 
   // --- seating map ---
   "seating.title": "Seating map",

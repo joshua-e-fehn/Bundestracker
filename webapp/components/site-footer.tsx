@@ -3,6 +3,7 @@
 import { ExternalLinkIcon } from "lucide-react"
 import Link from "next/link"
 import { BrandMark } from "@/components/brand-mark"
+import { BuildVersion } from "@/components/build-version"
 import { DataAsOf } from "@/components/data-as-of"
 import { FeedbackWidget } from "@/components/feedback-widget"
 import { LocaleToggle } from "@/components/locale-toggle"
@@ -98,6 +99,7 @@ export function SiteFooter() {
                 credentials — see components/feedback-widget.tsx. */}
             <FeedbackWidget />
             <DataAsOf />
+            <BuildVersion />
             <p>{t("footer.builtBy")}</p>
           </div>
         </div>
