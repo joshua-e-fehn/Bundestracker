@@ -1917,14 +1917,17 @@ const de = {
   "about.privacy.noTracking.title": "Keine Statistik, keine Werbung, keine Weitergabe",
   "about.privacy.noTracking.body":
     "Bundestracker bindet keine Analyse-, Werbe- oder Trackingdienste ein. Es gibt keine Zählpixel und keine Profilbildung, und es werden keine Daten an Dritte übermittelt.",
-  "about.privacy.cookies.title": "Nur ein Cookie, und nur nach Anmeldung",
-  // Corrected when /settings shipped, because half of it stopped being true.
-  // Design bleibt rein lokal; die Sprache ist es nur, solange sie nicht
-  // ausdrücklich im Konto gespeichert wird. Ein Datenschutzhinweis, der eine
-  // Übertragung verschweigt, die die Seite selbst anbietet, ist genau die
-  // Behauptung, die nicht stehen bleiben darf.
+  // ⚠ This said "Ohne Konto setzt die Seite kein Cookie" while the language
+  // toggle and the sidebar toggle each wrote one (ENG-315). It now names every
+  // cookie the site can set, and lib/privacy-cookies.test.ts pins each name and
+  // lifetime to the constant or library default that produces it — a new
+  // cookie, or a renamed one, fails that test until this sentence says so.
+  //
+  // Design bleibt rein lokal; die Sprache verlässt das Gerät nur, wenn sie
+  // ausdrücklich im Konto gespeichert wird (kept from the /settings correction).
+  "about.privacy.cookies.title": "Nur notwendige Cookies, kein Tracking",
   "about.privacy.cookies.body":
-    "Ohne Konto setzt die Seite kein Cookie. Sprache und Design werden lokal im Browser gespeichert (localStorage). Das Design verlässt das Gerät nie; die Sprache nur dann, wenn Sie sie in den Einstellungen ausdrücklich im Konto speichern — damit sie auf ein anderes Gerät mitkommt. Wer sich anmeldet, erhält ein Sitzungscookie — mehr nicht.",
+    "Wer nur liest, bekommt kein Cookie. Cookies entstehen erst durch eine eigene Handlung, und jedes ist technisch notwendig: „bundestrack.locale“ merkt sich die gewählte Sprache (1 Jahr, gesetzt beim Umschalten der Sprache), „bt_sidebar“ merkt sich, ob die Seitenleiste eingeklappt ist (1 Jahr, gesetzt beim Umschalten der Seitenleiste). Nur bei Anmeldung kommen hinzu: „__Secure-better-auth.state“ schützt den Anmeldevorgang (5 Minuten), „__Secure-better-auth.session_token“ hält die Sitzung (7 Tage, bei Nutzung verlängert) und „__Secure-better-auth.convex_jwt“ ist das Zugangstoken zur Datenbank (15 Minuten, laufend erneuert). Keines dient Statistik oder Werbung, keines geht an Dritte — deshalb gibt es kein Cookie-Banner. Sprache und Design liegen außerdem lokal im Browser (localStorage); das Design verlässt das Gerät nie, die Sprache nur, wenn Sie sie in den Einstellungen ausdrücklich im Konto speichern.",
   "about.privacy.account.title": "Ein Konto ist freiwillig",
   // "Zwei Dinge" war richtig, solange `preferredLocale` zwar in der Tabelle
   // stand, aber von nichts geschrieben wurde. Mit den Einstellungen sind es
@@ -3546,9 +3549,9 @@ const en: Dictionary = {
   "about.privacy.noTracking.title": "No analytics, no advertising, no sharing",
   "about.privacy.noTracking.body":
     "Bundestracker embeds no analytics, advertising or tracking services. There are no counting pixels and no profiling, and no data is passed to third parties.",
-  "about.privacy.cookies.title": "One cookie, and only once you sign in",
+  "about.privacy.cookies.title": "Only necessary cookies, no tracking",
   "about.privacy.cookies.body":
-    "Without an account the site sets no cookie. Language and theme are stored locally in the browser (localStorage). The theme never leaves the device; the language does so only if you explicitly save it to your account in settings — so that it follows you to another device. Signing in adds a session cookie — and nothing else.",
+    "Reading the site sets no cookie. Cookies appear only after an action of your own, and each is strictly necessary: “bundestrack.locale” remembers your language (1 year, set when you switch language), “bt_sidebar” remembers whether the sidebar is collapsed (1 year, set when you toggle the sidebar). Signing in adds: “__Secure-better-auth.state”, which protects the sign-in step (5 minutes), “__Secure-better-auth.session_token”, which holds the session (7 days, extended while in use), and “__Secure-better-auth.convex_jwt”, the access token for the database (15 minutes, renewed as needed). None is used for analytics or advertising and none goes to third parties — which is why there is no cookie banner. Language and theme are also kept locally in the browser (localStorage); the theme never leaves the device, the language only if you explicitly save it to your account in settings.",
   "about.privacy.account.title": "An account is optional",
   "about.privacy.account.body":
     "All the data is fully viewable without signing in. An account stores three things: your own activity-score weightings, the list of members you follow, and — if you choose — your language.",
