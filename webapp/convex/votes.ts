@@ -1826,6 +1826,27 @@ export function dissentFlagsFor(
 }
 
 /**
+ * The ballot a URL segment names, or null when it names none.
+ *
+ * `normalizeId` first, so a string that is not a `voteSheets` id at all —
+ * malformed, mis-checksummed, or another table's — is null rather than a throw,
+ * the same answer as a valid id whose row does not exist. Both nulls then pass
+ * through `getVoteSheetById`'s wrong-deployment guard: an id minted by another
+ * deployment may not normalise here either, and that is exactly the case the
+ * guard exists to catch.
+ *
+ * Exported for convex/votes.test.ts, which drives it with a fake `ctx`.
+ */
+export async function loadVoteSheet(
+  ctx: QueryCtx,
+  rawId: string,
+): Promise<Doc<"voteSheets"> | null> {
+  const id = ctx.db.normalizeId("voteSheets", rawId)
+  if (id === null) return null
+  return await ctx.db.get(id)
+}
+
+/**
  * How many ballots a deployment must hold before `getVoteSheetById` will
  * describe an id it cannot find as "no such division".
  *
@@ -1854,9 +1875,17 @@ const MIN_REAL_CORPUS = 20
  * list that already holds the identity of each row should not make its detail
  * page re-derive a three-part key to look it up again.
  *
- * `ctx.db.get` returns null for a well-formed id that names no row; an id that
- * is not a `voteSheets` id at all throws, so the route validates before calling
- * — see `app/votes/[id]/page.tsx`.
+ * ## The argument is a string, not `v.id("voteSheets")`
+ *
+ * The id comes straight from a URL, and `v.id` rejects anything that is not a
+ * valid `voteSheets` id — a wrong checksum, another table's id, one character
+ * off — by failing the whole query with a bare "Server Error". The route cannot
+ * pre-empt that: a Convex id is opaque, so `/votes/kn747…cbX` (one character
+ * changed) passes any shape check and still 500'd (ENG-314). So the query takes
+ * the raw string and asks `ctx.db.normalizeId`, which returns null for every id
+ * that cannot name a row of this table; that null takes the same path as a
+ * well-formed id naming no row, and the route turns both into a 404. See
+ * `loadVoteSheet`.
  *
  * ## What it returns beyond the records
  *
@@ -1871,7 +1900,7 @@ const MIN_REAL_CORPUS = 20
  * keystroke.
  */
 export const getVoteSheetById = query({
-  args: { id: v.id("voteSheets") },
+  args: { id: v.string() },
   returns: v.union(
     v.null(),
     v.object({
@@ -1892,7 +1921,7 @@ export const getVoteSheetById = query({
     }),
   ),
   handler: async (ctx, args) => {
-    const sheet = await ctx.db.get(args.id)
+    const sheet = await loadVoteSheet(ctx, args.id)
     if (!sheet) {
       // "No such ballot" and "you are asking the wrong backend" are different
       // failures wearing the same `null`, and the route turns that null into
