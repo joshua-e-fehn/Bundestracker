@@ -76,7 +76,7 @@ from bundestrack.models.enrichment import MPProfileLink, normalise_printed_name
 from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
 from bundestrack.pipeline.join import MPResolver
-from bundestrack.pipeline.load import BatchResult, ConvexLoader
+from bundestrack.pipeline.load import BatchResult, ConvexError, ConvexLoader
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -110,6 +110,17 @@ STREAM_BATCH = 500
 #: none is well past the noise floor. See L2 in
 #: `/tmp/review-source-backed-ingestion-gaps.md`.
 EXPLANATION_DRIFT_THRESHOLD = 2000
+
+
+#: Known, unchanged ballots an incremental vote sync reads past before it stops
+#: (ENG-304). The Bundestag sometimes re-publishes a ballot's workbook under a
+#: new URL and lets the old one 404 — WP21 sitting 108 was replaced behind six
+#: newer ballots — so stopping at the *first* stored ballot never notices it.
+#: Comparing a listing link against the stored URLs costs no download, so this
+#: only bounds how many listing pages a daily run reads: one page's worth (30
+#: rows, `api.votes.LIST_PAGE_SIZE`). Older replacements are what
+#: `repair_vote_sources` is for.
+UNCHANGED_BALLOTS_BEFORE_STOP = 30
 
 
 @dataclass
@@ -940,7 +951,13 @@ class Pipeline:
 
     # -- stage 8: votes ----------------------------------------------------
 
-    def load_votes(self, report: RunReport, *, incremental: bool) -> None:
+    def load_votes(
+        self,
+        report: RunReport,
+        *,
+        incremental: bool,
+        stop_after_unchanged: int | None = UNCHANGED_BALLOTS_BEFORE_STOP,
+    ) -> None:
         """Named-vote XLSX sheets → ballots and per-MP votes.
 
         The only source that records **absences** (§4.2), which is what makes
@@ -951,6 +968,21 @@ class Pipeline:
         an incremental sync cannot ask the server for "ballots since X". It
         pages from the newest and stops at the first ballot it has already
         stored — which is why `incremental` exists rather than a `since`.
+
+        **A stored ballot can come back under a new URL** (ENG-304): the
+        Bundestag re-publishes a workbook as a new blob and the old one 404s.
+        So an incremental run compares each listing link against the URLs
+        Convex stored (`votes/sources`) *before* downloading anything. A known
+        URL is an unchanged ballot and costs nothing; an unknown URL is
+        downloaded, and if its sheet's key is already stored it is a
+        replacement and is re-ingested — sheet, records and events, all
+        upserts on natural keys. The run stops after `stop_after_unchanged`
+        consecutive known URLs rather than at the first one; None walks the
+        whole listing, which is what `repair_vote_sources` passes.
+
+        When the stored URLs cannot be read (a dry run, or a deployment
+        without the route yet) it falls back to stopping at the first stored
+        key, which is what it did before.
 
         Rows whose name does not resolve are quarantined by the resolver, not
         dropped (§7.3): a dropped vote row is a vote that silently never
@@ -965,6 +997,13 @@ class Pipeline:
         skipped_out_of_period = 0
         seen_keys = set(self.state.ingested_ballots(self.wahlperiode))
         window = resolver.dump.wahlperiode_window(self.wahlperiode)
+        stored = self._stored_vote_sources(stage) if incremental else None
+        #: Keys this run has already settled, newest listing entry first — so a
+        #: listing that shows a ballot's old *and* new workbook keeps the newer
+        #: one rather than re-ingesting the two alternately, run after run.
+        settled: set[str] = set()
+        unchanged_streak = 0
+        replaced: list[str] = []
 
         for link in self.votes.iter_vote_links():
             if not link.has_data_sheet:
@@ -973,6 +1012,12 @@ class Pipeline:
                 # failure — and counted so the boundary stays visible.
                 skipped_pdf_only += 1
                 continue
+            if stored is not None and _before_period(link.date, window):
+                # Newest-first, so every later entry predates the period too.
+                # Without this a period with fewer stored ballots than the
+                # unchanged-streak bound would page the whole listing daily.
+                stage.notes.append("Reached ballots older than the period — stopping")
+                break
             if _outside_period(link.date, window):
                 # The listing is every ballot since 1949 and carries no period
                 # filter, so without this a WP18 backfill downloads ~500 sheets
@@ -981,6 +1026,17 @@ class Pipeline:
                 # declines to pay for a download whose date already says it
                 # cannot be ours.
                 skipped_out_of_period += 1
+                continue
+            if stored is not None and link.xlsx_url in stored.by_url:
+                # Already ingested from this exact workbook: nothing to download.
+                settled.add(stored.by_url[link.xlsx_url])
+                unchanged_streak += 1
+                if stop_after_unchanged is not None and unchanged_streak >= stop_after_unchanged:
+                    stage.notes.append(
+                        f"{unchanged_streak} consecutive ballots unchanged since they were "
+                        "ingested — stopping"
+                    )
+                    break
                 continue
             try:
                 sheet = self.votes.fetch_sheet(link)
@@ -991,12 +1047,21 @@ class Pipeline:
                 continue
 
             key = _ballot_key(sheet)
-            if incremental and key in seen_keys:
-                # The listing is newest-first, so the first already-stored
-                # ballot means everything after it is stored too.
+            if stored is None and incremental and key in seen_keys:
+                # No stored URLs to compare against, so the old rule: the
+                # listing is newest-first, and the first already-stored ballot
+                # means everything after it is stored too.
                 stage.notes.append(f"Reached an already-ingested ballot ({key}) — stopping")
                 break
+            if key in settled:
+                # An older listing entry for a ballot a newer one already
+                # settled this run — a superseded workbook still listed.
+                continue
+            if stored is not None and key in stored.by_key:
+                replaced.append(f"{key}: {stored.by_key[key]} → {link.xlsx_url}")
 
+            unchanged_streak = 0
+            settled.add(key)
             self._ingest_ballot(sheet, link, resolver, sheets, records, events)
             seen_keys.add(key)
             self.state.record_ballot(self.wahlperiode, key)
@@ -1004,6 +1069,11 @@ class Pipeline:
         stage.result = records
         stage.notes.append(str(sheets))
         stage.notes.append(str(events))
+        if replaced:
+            stage.notes.append(
+                f"{len(replaced)} ballot(s) re-published under a new URL and re-ingested: "
+                + "; ".join(replaced)
+            )
         if skipped_pdf_only:
             stage.notes.append(
                 f"{skipped_pdf_only} ballots are PDF-only (pre-~2012, §4.1) and have no data sheet"
@@ -1013,6 +1083,24 @@ class Pipeline:
                 f"{skipped_out_of_period} ballots are dated outside WP{self.wahlperiode} "
                 "and were not downloaded"
             )
+
+    def _stored_vote_sources(self, stage: StageReport) -> _StoredVoteSources | None:
+        """The period's stored ballot URLs, or None when they cannot be read.
+
+        None sends `load_votes` back to the key-based early stop. A failure to
+        read is a note, not a stage error: the run can still ingest new
+        ballots, it just cannot notice a replaced one this time.
+        """
+        try:
+            rows = self.loader.vote_sheet_sources(self.wahlperiode)
+        except ConvexError as error:
+            stage.notes.append(
+                f"Could not read stored ballot URLs ({error}) — replaced sheets not checked"
+            )
+            return None
+        if rows is None:
+            return None
+        return _StoredVoteSources.from_rows(self.wahlperiode, rows)
 
     def _ingest_ballot(
         self,
@@ -1593,6 +1681,47 @@ def backfill_vote_vorgang(
     return totals
 
 
+def repair_vote_sources(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Re-ingest every ballot in a period whose stored XLSX URL is stale (ENG-304).
+
+    The repair for ballots replaced before the daily sync could notice them, or
+    further back than its unchanged-streak bound reaches. It walks the period's
+    whole listing and compares each link against the stored URLs, exactly as
+    `load_votes` does on a sync, but never stops early. A link whose URL is
+    already stored costs no download, so the cost is the listing pages plus one
+    sheet per ballot that actually changed (or is new).
+
+    Idempotent: re-ingestion is an upsert of the sheet, its records and its feed
+    events on their natural keys, and once a ballot's URL is current a rerun
+    downloads nothing for it.
+
+    ⚠ Needs the `votes/sources` route deployed. A dry run cannot read the stored
+    URLs and only reports what the listing would be compared against.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run)
+    report = RunReport(wahlperiode, "repair-vote-sources")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is None or not run.resolver.roster():
+            logger.error("No roster for WP%d — cannot repair vote sources", wahlperiode)
+            return report
+        _guard(
+            report,
+            "votes",
+            lambda: run.load_votes(report, incremental=True, stop_after_unchanged=None),
+        )
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
 def recompute_scores(
     wahlperiode: int = CURRENT_WAHLPERIODE,
     *,
@@ -1780,8 +1909,36 @@ def _outside_period(ballot_date: date | None, window: tuple[date | None, date | 
     return bool(end and ballot_date > end)
 
 
+def _before_period(ballot_date: date | None, window: tuple[date | None, date | None]) -> bool:
+    """Whether a listed ballot is dated before the period began — False when unsure."""
+    start, _ = window
+    return bool(ballot_date and start and ballot_date < start)
+
+
 def _ballot_key(sheet: VoteSheet) -> str:
     return f"{sheet.wahlperiode}/{sheet.sitzungnr}/{sheet.abstimmnr}"
+
+
+@dataclass
+class _StoredVoteSources:
+    """A period's stored ballots, indexed both ways by the XLSX they came from."""
+
+    #: XLSX URL → `wp/sitzung/abstimmung`.
+    by_url: dict[str, str]
+    #: `wp/sitzung/abstimmung` → the stored URL, None for a sheet without one.
+    by_key: dict[str, str | None]
+
+    @classmethod
+    def from_rows(cls, wahlperiode: int, rows: Iterable[dict[str, Any]]) -> _StoredVoteSources:
+        by_url: dict[str, str] = {}
+        by_key: dict[str, str | None] = {}
+        for row in rows:
+            key = f"{wahlperiode}/{int(row['sitzungnr'])}/{int(row['abstimmnr'])}"
+            url = row.get("sourceUrl")
+            by_key[key] = url
+            if url:
+                by_url[url] = key
+        return cls(by_url=by_url, by_key=by_key)
 
 
 def _as_batch(response: dict[str, Any]) -> dict[str, Any]:
@@ -1798,5 +1955,6 @@ __all__ = [
     "backfill",
     "init",
     "recompute_scores",
+    "repair_vote_sources",
     "sync",
 ]

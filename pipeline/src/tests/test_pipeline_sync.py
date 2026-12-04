@@ -2494,6 +2494,221 @@ def test_load_votes_with_a_populated_map_carries_the_resolved_procedure(tmp_path
     assert payload["dipVorgangId"] == "333135"
 
 
+# --- ENG-304: a ballot re-published under a new XLSX URL ------------------
+
+
+class SourcesLoader(RecordingLoader):
+    """A loader that answers `votes/sources` from memory, and learns from its
+    own writes, so a second run sees what the first one stored."""
+
+    def __init__(self, sources: dict[tuple[int, int], str | None]) -> None:
+        super().__init__()
+        self.sources = dict(sources)
+
+    def vote_sheet_sources(self, wahlperiode):
+        return [
+            {"sitzungnr": sitzung, "abstimmnr": nr, "sourceUrl": url}
+            for (sitzung, nr), url in self.sources.items()
+        ]
+
+    def post(self, path: str, payload: dict) -> dict:
+        response = super().post(path, payload)
+        if path == "vote-sheets":
+            key = (payload["sitzungnr"], payload["abstimmnr"])
+            created = key not in self.sources
+            self.sources[key] = payload["sourceUrl"]
+            return {"created": created}
+        return response
+
+
+class KeyedVoteSheetStub(StubVotes):
+    """Serves the real 21/90/8 excerpt re-keyed per URL, so one fixture can
+    stand in for several ballots of sitting 108."""
+
+    def __init__(self, links: list[VoteSheetLink], keys: dict[str, tuple[int, int]]) -> None:
+        super().__init__(links)
+        self.keys = keys
+
+    def fetch_sheet(self, link: VoteSheetLink):
+        from bundestrack.api.votes import parse_sheet
+
+        self.fetched.append(link.xlsx_url)
+        sheet = parse_sheet(
+            fixture_bytes("votes", "vote_21_90_8_excerpt.xlsx"),
+            source_url=link.xlsx_url,
+            title=link.title,
+            sheet_date=link.date,
+        )
+        sitzung, nr = self.keys[link.xlsx_url]
+        return sheet.model_copy(update={"sitzungnr": sitzung, "abstimmnr": nr})
+
+
+def _sitting_108(nr: int, blob: int) -> tuple[VoteSheetLink, str]:
+    url = f"https://www.bundestag.de/resource/blob/{blob}/20261112_{nr}.xlsx"
+    link = VoteSheetLink(
+        title=f"Abstimmung {nr}",
+        pdf_url=f"https://www.bundestag.de/resource/blob/{blob}/20261112_{nr}.pdf",
+        xlsx_url=url,
+        date=dt.date(2026, 11, 12),
+    )
+    return link, url
+
+
+def _sitting_108_setup(replaced: set[int]):
+    """Ballots 1–5 of WP21 sitting 108, all stored, with `replaced` of them now
+    listed under a new blob — the November 2026 incident's shape."""
+    old = {nr: _sitting_108(nr, 1233018 + 2 * nr) for nr in range(1, 6)}
+    new = {nr: _sitting_108(nr, 1240000 + nr) for nr in replaced}
+    current = {nr: (new.get(nr) or old[nr]) for nr in range(1, 6)}
+    links = [current[nr][0] for nr in range(5, 0, -1)]
+    keys = {url: (108, nr) for table in (old, new) for nr, (_, url) in table.items()}
+    stored = {(108, nr): url for nr, (_, url) in old.items()}
+    state = SyncState()
+    for nr in range(1, 6):
+        state.record_ballot(21, f"21/108/{nr}")
+    return links, keys, stored, state, new
+
+
+def test_a_ballot_republished_under_a_new_url_is_re_ingested(tmp_path) -> None:
+    """ENG-304: the stored URLs for 21/108/3–5 404, the listing serves new ones.
+
+    The old early stop broke at the first stored key, so the replacement was
+    never noticed. Now the unknown URL is downloaded, its key is found stored,
+    and the sheet, its records and its events are re-posted with the new URL.
+    """
+    links, keys, stored, state, new = _sitting_108_setup({3, 4, 5})
+    votes = KeyedVoteSheetStub(links, keys)
+    loader = SourcesLoader(stored)
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    pipeline.loader = loader
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert sorted(votes.fetched) == sorted(url for _, url in new.values())
+    posted = {
+        (p["sitzungnr"], p["abstimmnr"]): p["sourceUrl"] for p in loader.posted("vote-sheets")
+    }
+    assert posted == {(108, nr): new[nr][1] for nr in (3, 4, 5)}
+    assert len(loader.posted("vote-records")) == 3
+    assert loader.posted("activity-events")
+    (stage,) = [s for s in report.stages if s.name == "votes"]
+    assert any("3 ballot(s) re-published" in note for note in stage.notes)
+
+
+def test_unchanged_ballots_are_not_downloaded(tmp_path) -> None:
+    """A link whose URL is already stored costs no download, and the walk
+    stops after the configured streak of them rather than paging on."""
+    links, keys, stored, state, _ = _sitting_108_setup(set())
+    votes = KeyedVoteSheetStub(links, keys)
+    loader = SourcesLoader(stored)
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    pipeline.loader = loader
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True, stop_after_unchanged=2)
+
+    assert votes.fetched == []
+    assert loader.posted("vote-sheets") == []
+    (stage,) = [s for s in report.stages if s.name == "votes"]
+    assert any("2 consecutive ballots unchanged" in note for note in stage.notes)
+
+
+def test_a_replacement_behind_newer_unchanged_ballots_is_still_found(tmp_path) -> None:
+    """The incident's real shape: sitting 108 sat behind six newer ballots, so
+    stopping at the first stored one is exactly what missed it."""
+    links, keys, stored, state, new = _sitting_108_setup({3})
+    votes = KeyedVoteSheetStub(links, keys)
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    pipeline.loader = SourcesLoader(stored)
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert votes.fetched == [new[3][1]]
+
+
+def test_rerunning_after_a_repair_downloads_nothing(tmp_path) -> None:
+    """Idempotent: once the new URL is stored, a second run sees every link as
+    unchanged and posts nothing."""
+    links, keys, stored, state, _ = _sitting_108_setup({3, 4, 5})
+    votes = KeyedVoteSheetStub(links, keys)
+    loader = SourcesLoader(stored)
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    pipeline.loader = loader
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+    pipeline.load_votes(report, incremental=True)
+    first_posts = len(loader.posted("vote-sheets"))
+    votes.fetched.clear()
+
+    pipeline.load_votes(RunReport(21, "sync"), incremental=True)
+
+    assert first_posts == 3
+    assert votes.fetched == []
+    assert len(loader.posted("vote-sheets")) == first_posts
+
+
+def test_a_superseded_workbook_still_listed_does_not_overwrite_the_newer_one(tmp_path) -> None:
+    """If the listing shows a ballot's new and old workbook, newest first, the
+    newer wins and the older is not re-ingested over it."""
+    _, keys, _, state, new = _sitting_108_setup({3})
+    old_3 = _sitting_108(3, 1233024)[0]
+    votes = KeyedVoteSheetStub([new[3][0], old_3], keys)
+    loader = SourcesLoader({(108, 3): "https://www.bundestag.de/resource/blob/9/gone.xlsx"})
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    pipeline.loader = loader
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert [p["sourceUrl"] for p in loader.posted("vote-sheets")] == [new[3][1]]
+
+
+def test_without_stored_urls_the_sync_keeps_the_first_stored_key_stop(tmp_path) -> None:
+    """A dry run (or a deployment without the route) cannot compare URLs, so it
+    keeps the old behaviour rather than re-ingesting the whole period."""
+    links, keys, _, state, _ = _sitting_108_setup(set())
+    votes = KeyedVoteSheetStub(links, keys)
+    pipeline, loader = build(votes=votes, state=state, tmp_path=tmp_path)
+    report = RunReport(21, "sync")
+    pipeline.load_roster(report)
+
+    pipeline.load_votes(report, incremental=True)
+
+    assert len(votes.fetched) == 1
+    assert loader.posted("vote-sheets") == []
+
+
+def test_repair_vote_sources_walks_past_the_unchanged_streak(tmp_path) -> None:
+    """The repair route never stops early, so a replacement older than the
+    daily sync's streak bound is still reached."""
+    from bundestrack.pipeline.sync import UNCHANGED_BALLOTS_BEFORE_STOP, repair_vote_sources
+
+    links, keys, stored, state, new = _sitting_108_setup({1})
+    filler = []
+    for i in range(UNCHANGED_BALLOTS_BEFORE_STOP + 1):
+        link, url = _sitting_108(100 + i, 1250000 + i)
+        link = link.model_copy(update={"date": dt.date(2026, 11, 20)})
+        filler.append(link)
+        keys[url] = (110, i + 1)
+        stored[(110, i + 1)] = url
+    votes = KeyedVoteSheetStub(filler + links, keys)
+    pipeline, _ = build(votes=votes, state=state, tmp_path=tmp_path)
+    loader = SourcesLoader(stored)
+    pipeline.loader = loader
+
+    report = repair_vote_sources(21, pipeline=pipeline)
+
+    assert report.ok, report.summary()
+    assert votes.fetched == [new[1][1]]
+    assert [p["sourceUrl"] for p in loader.posted("vote-sheets")] == [new[1][1]]
+
+
 # --- ENG-303: ballot outcomes ---------------------------------------------
 
 

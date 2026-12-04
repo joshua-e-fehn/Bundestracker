@@ -1203,6 +1203,56 @@ export const voteSheetsMissingVorgang = internalQuery({
   handler: voteSheetsMissingVorgangHandler,
 })
 
+/** One stored ballot's natural key and the XLSX it was ingested from. */
+export type VoteSheetSourceRow = { sitzungnr: number; abstimmnr: number; sourceUrl: string | null }
+
+/**
+ * Every ballot in one period with the XLSX URL it was ingested from (ENG-304).
+ *
+ * The read half of replaced-sheet detection. The Bundestag sometimes
+ * re-publishes a ballot's workbook under a new blob id and lets the old one
+ * 404 (WP21 sitting 108, ballots 3–5, November 2026). The listing carries only
+ * URLs, not ballot keys, so the pipeline needs the stored URLs to tell an
+ * unchanged ballot (URL already stored: no download) from a replacement (URL
+ * unknown, sheet key already stored: re-ingest) — see `Pipeline.load_votes`.
+ *
+ * Bounded by the corpus, like `getVoteSheetsPage`: a period holds a few hundred
+ * named ballots at most (§4.4 puts the whole history at ~1 015), and this
+ * returns three scalar fields per row rather than the sheet.
+ */
+export async function voteSheetSourcesHandler(
+  ctx: QueryCtx,
+  args: { wahlperiode: number },
+): Promise<{ sheets: VoteSheetSourceRow[] }> {
+  const rows = await ctx.db
+    .query("voteSheets")
+    .withIndex("by_wahlperiode_and_sitzungnr_and_abstimmnr", (q) =>
+      q.eq("wahlperiode", args.wahlperiode),
+    )
+    .collect()
+  return {
+    sheets: rows.map((row) => ({
+      sitzungnr: row.sitzungnr,
+      abstimmnr: row.abstimmnr,
+      sourceUrl: row.sourceUrl,
+    })),
+  }
+}
+
+export const voteSheetSources = internalQuery({
+  args: { wahlperiode: v.number() },
+  returns: v.object({
+    sheets: v.array(
+      v.object({
+        sitzungnr: v.number(),
+        abstimmnr: v.number(),
+        sourceUrl: v.union(v.null(), v.string()),
+      }),
+    ),
+  }),
+  handler: voteSheetSourcesHandler,
+})
+
 /**
  * Patch late `dipVorgangId` links onto already-ingested ballots.
  *
