@@ -27,12 +27,14 @@ import { outcomeKey, outcomeTone } from "@/lib/vote-outcomes"
  * recognise is precisely the one nobody should paraphrase. See
  * `lib/vote-outcomes.ts`, where both rules live and are tested.
  *
- * ## The pending arm
+ * ## The pending and unpublished arms
  *
- * A ballot whose outcome has not been published yet stores `""`. That is the
- * common case rather than the exotic one — the outcome comes from DIP's
- * `/vorgangsposition`, a stage later than the vote sheet itself, so a ballot is
- * result-less between the two. It renders as a dashed, uncoloured badge rather
+ * A ballot whose outcome has not been joined yet stores `""`. The outcome comes
+ * from DIP's `/vorgangsposition`, a stage later than the vote sheet itself, so a
+ * ballot held today is result-less between the two — that is "pending". A past
+ * ballot still without one is not pending: the chamber decided, and DIP has
+ * not published an outcome this ballot could be matched to, so it reads "not
+ * recorded" (ENG-303). Both render as a dashed, uncoloured badge rather
  * than borrowing a `--vote-*` tint: every tinted badge on the page is a decision
  * the chamber took, and reusing the abstain yellow here would read as though it
  * had abstained.
@@ -41,30 +43,37 @@ import { outcomeKey, outcomeTone } from "@/lib/vote-outcomes"
  */
 export function VoteOutcomeBadge({
   result,
+  date,
+  note,
   locale,
   className,
 }: {
   result: string
+  /** The ballot's ISO date. With it, an empty result on a past ballot reads
+   * "not recorded" rather than "pending" (ENG-303) — see `outcomeTone`. */
+  date?: string
+  /** DIP's remark beside the tally, e.g. `Annahme der Beschlussempfehlung auf
+   * Ablehnung`. Shown on hover only: it qualifies the tenor, it is not one. */
+  note?: string | null
   locale: Locale
   className?: string
 }) {
-  const tone = outcomeTone(result)
+  const tone = outcomeTone(result, date)
 
-  if (tone === "pending") {
+  if (tone === "pending" || tone === "unpublished") {
     return (
       <Badge
         variant="outline"
-        className={cn(
-          "shrink-0 border-dashed bg-muted/40 text-muted-foreground",
-          className,
-        )}
+        className={cn("shrink-0 border-dashed bg-muted/40 text-muted-foreground", className)}
+        title={tone === "unpublished" ? t("votes.outcome.unpublishedHint", locale) : undefined}
       >
-        {t("votes.outcome.pending", locale)}
+        {t(tone === "pending" ? "votes.outcome.pending" : "votes.outcome.unpublished", locale)}
       </Badge>
     )
   }
 
-  const color = tone === "passed" ? "var(--vote-yes)" : tone === "rejected" ? "var(--vote-no)" : null
+  const color =
+    tone === "passed" ? "var(--vote-yes)" : tone === "rejected" ? "var(--vote-no)" : null
   const key = outcomeKey(result)
   // German prints the source wording; English prints it too unless the tenor is
   // one of the known ones. See the header.
@@ -86,7 +95,7 @@ export function VoteOutcomeBadge({
       style={color === null ? undefined : { color, borderColor: "transparent" }}
       // The cell truncates; the full tenor stays reachable on hover — and in
       // English that hover is also where the official German remains readable.
-      title={result}
+      title={note ? `${result} — ${note}` : result}
     >
       {label}
     </Badge>

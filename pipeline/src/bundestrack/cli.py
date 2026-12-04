@@ -5,6 +5,7 @@ Four commands, matching the four times data moves:
     init                 first full fetch of the current electoral period
     sync                 daily incremental fetch (what the cron runs)
     backfill --wp 20     one named electoral period, start to finish
+    repair-vote-sources  re-ingest ballots re-published under a new XLSX URL
     scores               recompute activity scores now, without waiting
 
 Every command is a thin shell here: argument parsing and reporting only. The
@@ -15,17 +16,27 @@ fetching lives in `bundestrack.api`, the transforms in `bundestrack.models` and
     python -m bundestrack.cli sync
     pixi run pipeline sync
 
-Exit codes matter to the cron that runs this: a run in which any stage failed
-exits non-zero, even though the other stages committed their work. The
+Exit codes matter to the cron that runs this: a run in which any *core* stage
+failed exits non-zero, even though the other stages committed their work. The
 alternative — reporting success because *most* of it worked — is how a source
 stays broken for a week.
+
+A run in which only *optional* stages failed (`pipeline.sync.OPTIONAL_STAGES`:
+enrichment, seating) is **degraded**: it exits 0, because the records it exists
+to ingest landed, and says DEGRADED on stderr and in `--report-json`. Failing it
+instead is how the schedule stayed red for 14 days over a community source's
+403 — red that no longer distinguished "nothing ingested" from "no portraits".
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import signal
 import sys
+import tempfile
+from pathlib import Path
 
 import click
 
@@ -92,14 +103,21 @@ def init(ctx: click.Context) -> None:
     metavar="DATE",
     help="ISO date to fetch changes from. Defaults to the last recorded sync.",
 )
+@click.option(
+    "--report-json",
+    type=click.Path(dir_okay=False, path_type=Path),
+    metavar="PATH",
+    help="Also write the run's per-stage outcome here as JSON (for the scheduler).",
+)
 @click.pass_context
-def sync(ctx: click.Context, since: str | None) -> None:
+def sync(ctx: click.Context, since: str | None, report_json: Path | None) -> None:
     """Daily incremental sync. This is what the system cron runs."""
     _run(
         ctx,
         "sync",
         electoral_period=CURRENT_ELECTORAL_PERIOD,
         since=since,
+        report_json=report_json,
         run=lambda **kwargs: pipeline.sync(CURRENT_ELECTORAL_PERIOD, since=since, **kwargs),
     )
 
@@ -141,7 +159,10 @@ def backfill(ctx: click.Context, electoral_period: int) -> None:
 )
 @click.pass_context
 def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
-    """Patch late ballot → Vorgang links without re-ingesting the ballots.
+    """Patch late ballot → Vorgang links and outcomes without re-ingesting.
+
+    Also fills `voteSheets.result` (DIP's `beschlusstenor`) on ballots stored
+    with an empty one, from the same walk, under the same no-guess rule.
 
     Bounded and idempotent: it walks the referrals for the period once, then
     pages through voteSheets missing a procedure and patches only those the
@@ -171,6 +192,14 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
         f"({totals['patched']} patched, {totals['unchanged']} already correct, "
         f"{totals['conflicts']} conflicts, {totals['unknown']} unknown)."
     )
+    if "outcomes_sheets_scanned" in totals:
+        click.echo(
+            f"WP{electoral_period}: scanned {totals['outcomes_sheets_scanned']} ballots "
+            f"with no outcome, sent {totals['outcomes_patches_sent']} "
+            f"({totals['outcomes_patched']} given their DIP outcome, "
+            f"{totals['outcomes_unchanged']} already correct, "
+            f"{totals['outcomes_conflicts']} conflicts, {totals['outcomes_unknown']} unknown)."
+        )
     if totals["conflicts"]:
         # A row that already carried a *different* Vorgang than the referral
         # walk now names is a real disagreement, and this route deliberately
@@ -180,6 +209,34 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
             "Investigate before rerunning; a re-attribution needs a deliberate migration.",
             err=True,
         )
+
+
+@cli.command("repair-vote-sources")
+@click.option(
+    "--wp",
+    "electoral_period",
+    type=int,
+    default=CURRENT_ELECTORAL_PERIOD,
+    show_default=True,
+    metavar="N",
+    help="Wahlperiode whose ballot URLs to reconcile.",
+)
+@click.pass_context
+def repair_vote_sources(ctx: click.Context, electoral_period: int) -> None:
+    """Re-ingest ballots whose stored XLSX URL the listing no longer serves.
+
+    The Bundestag sometimes re-publishes a ballot's workbook under a new URL
+    and lets the old one 404. The daily sync catches that for recent ballots;
+    this walks the period's whole listing, downloads only the sheets whose URL
+    is not already stored, and upserts them. Idempotent — a rerun downloads
+    nothing for a ballot it already repaired.
+    """
+    _run(
+        ctx,
+        "repair-vote-sources",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.repair_vote_sources(electoral_period, **kwargs),
+    )
 
 
 @cli.command()
@@ -203,9 +260,7 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
     help="Recompute every month of the period. What a backfill needs.",
 )
 @click.pass_context
-def scores(
-    ctx: click.Context, electoral_period: int, month: str | None, all_months: bool
-) -> None:
+def scores(ctx: click.Context, electoral_period: int, month: str | None, all_months: bool) -> None:
     """Recompute activity scores now, rather than at the nightly cron.
 
     The scoring runs in Convex over rows already stored, so this triggers and
@@ -309,6 +364,7 @@ def _run(
     electoral_period: int,
     run: object,
     since: str | None = None,
+    report_json: Path | None = None,
 ) -> None:
     """Shared body of the three data commands.
 
@@ -339,14 +395,39 @@ def _run(
 
     report = run(settings=settings, dry_run=dry_run)  # type: ignore[operator]
     click.echo(report.summary())
-    if not report.ok:
+    if report_json is not None:
+        _write_json_atomically(report_json, report.as_dict())
+    if report.outcome == pipeline.OUTCOME_DEGRADED:
+        # Exit 0: the core records landed. Loud anyway, so a degraded streak is
+        # seen — the wrapper records it and `check-sync-health.py` can alert.
+        failed = ", ".join(s.name for s in report.stages if not s.ok)
+        click.echo(
+            f"DEGRADED: optional stage(s) failed ({failed}); every core stage succeeded. "
+            "The failed stages retry on the next run.",
+            err=True,
+        )
+    elif report.outcome == pipeline.OUTCOME_FAILURE:
         # Non-zero even though the stages that succeeded committed their work.
         # A cron that sees success because most of it worked is how a broken
         # source stays broken.
         raise click.ClickException(
-            "One or more stages failed — see the report above. Their records are "
+            "One or more core stages failed — see the report above. Their records are "
             "re-fetched on the next run; every write is an upsert."
         )
+
+
+def _write_json_atomically(path: Path, payload: object) -> None:
+    """Write-then-rename in the target's directory, so a reader never sees half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 class Terminated(BaseException):

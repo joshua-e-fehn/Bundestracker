@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import { SignInPanel } from "@/components/sign-in-panel"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/sign-in` — the provider picker.
@@ -24,8 +25,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
   return {
-    title: t("auth.signIn", locale),
-    description: t("auth.optionalNotice", locale),
+    ...pageMetadata({
+      path: "/sign-in",
+      title: t("auth.signIn", locale),
+      description: t("auth.optionalNotice", locale),
+      locale,
+    }),
     robots: { index: false, follow: true },
   }
 }

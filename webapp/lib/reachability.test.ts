@@ -92,6 +92,8 @@ const USAGE_ROOTS: string[] = [
 const ALLOWLIST: Record<string, string> = {
   "auth.getCurrentUser":
     "read by the @convex-dev/better-auth React hooks during session hydration — no static api.auth.getCurrentUser reference exists in the tree",
+  "meta.getVersion":
+    "release provenance, read over HTTP by scripts/deploy-prod.sh (a shell script, not scanned) and by the operator per docs/operations/release-and-rollback.md",
   // Two rows used to live below this one — `voteExplanations.getExplanationsByMP`
   // and `speeches.getSpeechesBySitting`, the 'backend built, no UI' shape
   // the 2026-07-30 reachability audit called out (RES-02, RES-03). Both

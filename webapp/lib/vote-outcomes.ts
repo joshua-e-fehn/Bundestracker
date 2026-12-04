@@ -23,7 +23,13 @@ import type { TranslationKey } from "@/lib/i18n"
  * committee), `Erledigt`, `Zurückgezogen` — and forcing one of those into green
  * or red would assert something the chamber did not decide.
  */
-export type OutcomeTone = "passed" | "rejected" | "pending" | "neutral"
+export type OutcomeTone = "passed" | "rejected" | "pending" | "unpublished" | "neutral"
+
+/** Today as `YYYY-MM-DD` in UTC — the same calendar the stored ballot dates
+ * use (lib/bundestag.ts formats them with `timeZone: "UTC"` for this reason). */
+export function todayIso(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10)
+}
 
 /**
  * The tone for one published outcome.
@@ -38,12 +44,30 @@ export type OutcomeTone = "passed" | "rejected" | "pending" | "neutral"
  * in both locales. It is only ever used to pick a colour; the wording shown to
  * the reader goes through `outcomeKey`, which is exact.
  */
-export function outcomeTone(result: string): OutcomeTone {
-  if (result.trim() === "") return "pending"
+export function outcomeTone(
+  result: string,
+  date?: string,
+  today: string = todayIso(),
+): OutcomeTone {
+  if (result.trim() === "") {
+    // ENG-303: "pending" claimed the decision was still to come, on ballots
+    // months old whose outcome simply never reached this site. Only a ballot
+    // held today can honestly be pending; an older one with no outcome is
+    // labelled as exactly that. Dates are ISO, so the comparison is a string
+    // one. No date (a caller that does not know it) keeps the old reading.
+    return date !== undefined && date < today ? "unpublished" : "pending"
+  }
 
   const folded = result.toLowerCase()
+  // Rejection is tested before adoption, and that order is load-bearing: DIP
+  // pairs `Ablehnung der Vorlage` with remarks like `Annahme der
+  // Beschlussempfehlung auf Ablehnung`, and a tenor naming both must read as
+  // the defeat it records.
   if (folded.includes("ablehnung") || folded.includes("abgelehnt")) return "rejected"
-  if (folded.includes("annahme") || folded.includes("angenommen")) return "passed"
+  // `Zustimmung` (consent, e.g. to a Bundeswehr mandate) is a live WP21 tenor
+  // that contains neither "annahme" nor "angenommen".
+  if (folded.includes("annahme") || folded.includes("angenommen") || folded.includes("zustimmung"))
+    return "passed"
   return "neutral"
 }
 
@@ -73,6 +97,8 @@ const OUTCOME_KEYS: Record<string, TranslationKey> = {
   ablehnung: "votes.outcome.ablehnung",
   "annahme der vorlage": "votes.outcome.annahmeDerVorlage",
   "ablehnung der vorlage": "votes.outcome.ablehnungDerVorlage",
+  "ablehnung des änderungsantrags": "votes.outcome.ablehnungDesAenderungsantrags",
+  zustimmung: "votes.outcome.zustimmung",
   "annahme in ausschussfassung": "votes.outcome.annahmeInAusschussfassung",
   überweisung: "votes.outcome.ueberweisung",
   erledigt: "votes.outcome.erledigt",

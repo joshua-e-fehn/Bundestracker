@@ -214,6 +214,29 @@ def test_a_dry_run_sends_nothing() -> None:
     assert result.written == 0
 
 
+def test_stored_ballot_urls_are_read_from_the_sources_route() -> None:
+    """ENG-304: the read `load_votes` compares listing links against."""
+    rows = [{"sitzungnr": 108, "abstimmnr": 3, "sourceUrl": "https://x/3.xlsx"}]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"sheets": rows})
+
+    loader, seen = recording_loader(handler)
+
+    assert loader.vote_sheet_sources(21) == rows
+    assert seen[0].url.path == "/api/pipeline/votes/sources"
+    assert json.loads(seen[0].content) == {"wahlperiode": 21}
+
+
+def test_a_dry_run_does_not_ask_for_stored_ballot_urls() -> None:
+    """None, not []: an empty list would read as "nothing stored" and make
+    every listed ballot look new."""
+    loader, seen = recording_loader(ok(), dry_run=True)
+
+    assert loader.vote_sheet_sources(21) is None
+    assert seen == []
+
+
 def test_a_dry_run_still_catches_an_unserialisable_payload() -> None:
     """Not ceremony: a `datetime.date` or a `set` left in a payload raises
     here, in a mode that touches nothing, rather than at 3 a.m. against a live

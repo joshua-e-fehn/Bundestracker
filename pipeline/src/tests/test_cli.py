@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import pytest
@@ -52,7 +53,7 @@ def test_help_lists_every_command(runner: CliRunner) -> None:
     result = runner.invoke(cli, ["--help"])
 
     assert result.exit_code == 0
-    for command in ("init", "sync", "backfill", "scores", "status"):
+    for command in ("init", "sync", "backfill", "scores", "status", "repair-vote-sources"):
         assert command in result.output
 
 
@@ -150,6 +151,70 @@ def test_a_failed_stage_exits_non_zero_even_though_others_committed(
     assert result.exit_code != 0
     assert "votes: FAILED" in result.output
     assert "the listing timed out" in result.output
+
+
+def _sync_reporting(monkeypatch: pytest.MonkeyPatch, tmp_path, *failed: str) -> None:
+    monkeypatch.setenv("BUNDESTAG_API_KEY", "test-key")
+    monkeypatch.setenv("BUNDESTRACK_STATE_PATH", str(tmp_path / "state.json"))
+    get_settings.cache_clear()
+
+    def fake_sync(wahlperiode: int, **kwargs: object) -> RunReport:
+        report = RunReport(wahlperiode, "sync")
+        for name in ("roster", "enrichment", "activities", "motions", "seating"):
+            stage = report.stage(name)
+            if name in failed:
+                stage.error = "403 from https://www.abgeordnetenwatch.de/api/v2/politicians"
+        return report
+
+    monkeypatch.setattr(pipeline, "sync", fake_sync)
+
+
+@pytest.mark.parametrize("failed", [("enrichment",), ("seating",), ("enrichment", "seating")])
+def test_an_optional_stage_failure_is_degraded_and_exits_zero(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path, failed: tuple[str, ...]
+) -> None:
+    """ENG-306: an abgeordnetenwatch 403 turned 14 days of ingested activities
+    and motions red. Optional stages degrade a run; they do not fail it."""
+    _sync_reporting(monkeypatch, tmp_path, *failed)
+    report_path = tmp_path / "out" / "report.json"
+
+    result = runner.invoke(cli, ["--dry-run", "sync", "--report-json", str(report_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "DEGRADED" in result.output
+    assert f"{failed[0]}: FAILED" in result.output
+    written = json.loads(report_path.read_text())
+    assert written["outcome"] == "degraded"
+    tiers = {stage["name"]: (stage["tier"], stage["outcome"]) for stage in written["stages"]}
+    assert tiers["activities"] == ("core", "ok")
+    for name in failed:
+        assert tiers[name] == ("optional", "failed")
+
+
+def test_a_core_failure_alongside_an_optional_one_still_fails(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _sync_reporting(monkeypatch, tmp_path, "enrichment", "activities")
+    report_path = tmp_path / "report.json"
+
+    result = runner.invoke(cli, ["--dry-run", "sync", "--report-json", str(report_path)])
+
+    assert result.exit_code != 0
+    assert "core stages failed" in result.output
+    assert json.loads(report_path.read_text())["outcome"] == "failure"
+
+
+def test_a_clean_run_reports_success(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _sync_reporting(monkeypatch, tmp_path)
+    report_path = tmp_path / "report.json"
+
+    result = runner.invoke(cli, ["--dry-run", "sync", "--report-json", str(report_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "DEGRADED" not in result.output
+    assert json.loads(report_path.read_text())["outcome"] == "success"
 
 
 def test_status_reports_the_watermark_and_the_quarantine(

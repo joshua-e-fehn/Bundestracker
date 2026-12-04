@@ -1,4 +1,6 @@
 import { v } from "convex/values"
+// Relative, not "@/lib/...": convex/tsconfig.json defines no path aliases.
+import { peakSitting, sittingMandates } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
 
@@ -117,25 +119,10 @@ function tally(rows: unknown[]): { count: number; exact: boolean } {
  * `635 − 5 = 630` sit at once — exactly the statutory seat count. A row here is
  * a *mandate*, and one seat can carry two of them across a period.
  *
- * An open `end` means still serving, which is why `datesInOffice` keeps that
- * distinguishable from a date (convex/schema.ts). A null `datesInOffice` counts
- * as serving: the span is unknown rather than closed, and dropping those would
- * under-report the chamber on a partial ingest.
- *
- * ⚠ **A closed period has no open mandates at all.** Every WP20 row carries the
- * dissolution as its `end`, so counting only open ones reports a parliament of
- * zero — which then sets `empty`, and the home page says the period has no data
- * over a full roster. The open-ended rule is therefore applied only where it
- * means something: a period that still has open mandates is in progress, and
- * the count is who sits *now*; one with none has ended, and the honest figure
- * is the seats it held, which is the peak concurrent membership rather than the
- * mandate count. Deriving it from the dates costs nothing here — the rows are
- * already in hand — and it reduces to the same `635 − 5` for the live period.
- *
- * Note `getFractionSizes` (convex/mps.ts) counts mandates rather than members,
- * so the per-Fraktion figures can sum to 635 where this says 630. That is a
- * real divergence and the seating arc it feeds should be reconciled with this;
- * it is out of scope for the home page and is not silently papered over here.
+ * Which rows are "the chamber" is `sittingMandates`' decision (lib/tenure.ts), not this
+ * function's: the seating arc, the per-Fraktion counts and the inquiry quorum
+ * all draw from the same rows, so this headline and the arc beside it cannot
+ * disagree (ENG-305 — the dashboard printed "635 Sitze" over "630 Abgeordnete").
  */
 async function countMPs(ctx: QueryCtx, wahlperiode: number) {
   const rows = await ctx.db
@@ -145,53 +132,23 @@ async function countMPs(ctx: QueryCtx, wahlperiode: number) {
   // Exactness is a property of the scan, not of the filter — if the take hit
   // its ceiling the count is a floor whether or not the filter reduced it.
   const exact = rows.length <= COUNT_CEILING
-  const open = rows.filter((row) => row.datesInOffice?.end == null)
-  if (open.length > 0) return { count: open.length, exact }
-  return { count: peakConcurrentMandates(rows), exact }
+  return { count: sittingMandates(rows).length, exact }
 }
 
 /**
  * The largest number of these mandates that overlapped on any one day.
  *
- * The seat count of a period that has ended. A sweep over the start and end
- * dates rather than a count of rows: a seat vacated mid-period and refilled is
- * two mandates and one seat, so the rows over-count by exactly the number of
- * replacements — five in WP21, and nothing guarantees the figure for a period
- * fifteen years old.
- *
- * A row with no `datesInOffice` counts throughout rather than not at all, for
- * the same reason it counts as serving above: the span is unknown, not empty.
+ * The seat count of a period that has ended. Counted over dates rather than
+ * rows: a seat vacated mid-period and refilled is two mandates and one seat, so
+ * the rows over-count by exactly the number of replacements — five in WP21, and
+ * nothing guarantees the figure for a period fifteen years old.
  *
  * Exported for convex/stats.test.ts. Not a Convex function, so it costs nothing
  * at the API surface — and its failure mode is a plausible number rather than
  * an error, which is what a test is for.
  */
-export function peakConcurrentMandates(rows: Array<Pick<Doc<"mps">, "datesInOffice">>): number {
-  // A sweep over `+1 at start` / `-1 at end` events. Ends sort *before* starts
-  // on the same day - the 0 against the 1 in the middle slot - so a seat handed
-  // over on one date reads as a succession rather than as two seats for a day.
-  // The dates are ISO, so a lexicographic sort is chronological.
-  const events: Array<[string, number, number]> = []
-  let unbounded = 0
-  for (const row of rows) {
-    const span = row.datesInOffice
-    if (!span) {
-      // Unknown span, not an empty one - counted throughout, as above.
-      unbounded += 1
-      continue
-    }
-    events.push([span.start, 1, 1])
-    if (span.end) events.push([span.end, 0, -1])
-  }
-  events.sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] < b[0] ? -1 : 1))
-
-  let running = 0
-  let peak = 0
-  for (const [, , delta] of events) {
-    running += delta
-    if (running > peak) peak = running
-  }
-  return peak + unbounded
+export function peakConcurrentMandates(rows: readonly Pick<Doc<"mps">, "datesInOffice">[]): number {
+  return peakSitting(rows).length
 }
 
 /** Named ballots in a period. Exact in practice: ~1 015 exist across the whole

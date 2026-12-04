@@ -11,10 +11,17 @@
 # (that is where the checkout, the pixi env and pipeline/.env live). See
 # ops/systemd/README.md for install and verification.
 #
-# Exit code is the pipeline's own: non-zero when any stage failed, so the
+# Exit code is the pipeline's own: non-zero when any *core* stage failed, so the
 # systemd unit's state and the status file see a broken source rather than
 # silence. See pipeline/src/bundestrack/cli.py — a run where most stages
 # worked still fails, which is what keeps a broken source from staying broken.
+# A run where only optional stages failed (enrichment, seating —
+# `OPTIONAL_STAGES` in bundestrack/pipeline/sync.py) exits 0 and is recorded
+# as `degraded`, not `success`: the records landed, the extras did not.
+#
+# Liveness — "has a core run succeeded recently, and has this run at all?" — is
+# scripts/check-sync-health.py's job, reading the status file this writes. It
+# is the only check that still fires when this script never starts.
 #
 # Exit codes of its own:
 #   75  EX_TEMPFAIL  another writer holds the lock; nothing was attempted
@@ -37,6 +44,10 @@ REPO_ROOT="${BUNDESTRACK_REPO_ROOT:-$CODE_ROOT}"
 LOG_DIR="${BUNDESTRACK_LOG_DIR:-$REPO_ROOT/.logs}"
 LOG_FILE="$LOG_DIR/daily-sync.log"
 STATUS_FILE="${BUNDESTRACK_STATUS_FILE:-$LOG_DIR/daily-sync.status.json}"
+# The pipeline's own per-stage report for this attempt (`sync --report-json`),
+# folded into STATUS_FILE below. Removed before each run so a stale one from a
+# previous attempt can never be mistaken for this one's.
+REPORT_FILE="$LOG_DIR/daily-sync.report.json"
 LOCK_FILE="${BUNDESTRACK_LOCK_FILE:-$REPO_ROOT/.daily-sync.lock}"
 # The one deployment this repo's pipeline may write to. Several Convex
 # deployments share credentials on this host (another app's among them), and a
@@ -56,33 +67,79 @@ export PATH="$HOME/.pixi/bin:$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:$PAT
 
 log() { echo "$(date -Is) daily-sync: $*" >>"$LOG_FILE"; }
 
-# One JSON object, rewritten atomically after every attempt. `last_success` and
-# `last_failure` survive the attempts that do not touch them, so "when did this
-# last work?" has an answer without reading the log.
+# One JSON object, rewritten atomically after every attempt. The `last_*`
+# records survive the attempts that do not touch them, so "when did this last
+# work?" has an answer without reading the log:
+#
+#   last_attempt              every attempt, skipped ones included
+#   last_success              last run where every stage succeeded
+#   last_degraded             last run where only optional stages failed
+#   last_failure              last failed / timed-out / misconfigured run
+#   last_success_at           = last_success.finished
+#   last_core_success_at      last run whose core stages all succeeded
+#                             (success or degraded) — what freshness hangs on
+#   consecutive_failures      reset by any run whose core succeeded
+#   consecutive_degraded      reset only by a fully successful run
+#
+# `stages` (on the attempt) is the pipeline's per-stage outcome, when it wrote
+# one: name, core/optional tier, ok/failed, and a bounded error.
+#
+# The outcome of an exit-0 run is the report's: `degraded` or `success`. With no
+# report (a release predating `--report-json`), exit 0 stays `success`.
 write_status() {
-  local outcome="$1" code="$2" started="$3" finished="$4"
-  python3 - "$STATUS_FILE" "$outcome" "$code" "$started" "$finished" "$LOG_FILE" <<'PY'
-import json, os, sys
-path, outcome, code, started, finished, log = sys.argv[1:]
+  local outcome="$1" code="$2" started="$3" finished="$4" report="${5:-}"
+  python3 - "$STATUS_FILE" "$outcome" "$code" "$started" "$finished" "$LOG_FILE" "$report" <<'PY'
+import json, os, sys, tempfile
+path, outcome, code, started, finished, log, report_path = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as f:
         status = json.load(f)
+    if not isinstance(status, dict):
+        status = {}
 except (OSError, ValueError):
     status = {}
+report = None
+if report_path:
+    try:
+        with open(report_path, encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        report = None
+if outcome == "success" and isinstance(report, dict) and report.get("outcome") == "degraded":
+    outcome = "degraded"
 attempt = {"outcome": outcome, "exit_code": int(code), "started": started,
            "finished": finished, "log": log, "pid": os.getppid()}
+if isinstance(report, dict) and isinstance(report.get("stages"), list):
+    attempt["stages"] = report["stages"]
 status["last_attempt"] = attempt
-if outcome == "success":
-    status["last_success"] = attempt
+if outcome in ("success", "degraded"):
+    status["last_core_success_at"] = finished
     status["consecutive_failures"] = 0
+    if outcome == "success":
+        status["last_success"] = attempt
+        status["last_success_at"] = finished
+        status["consecutive_degraded"] = 0
+    else:
+        status["last_degraded"] = attempt
+        status["consecutive_degraded"] = int(status.get("consecutive_degraded", 0)) + 1
 elif outcome != "skipped":
     status["last_failure"] = attempt
     status["consecutive_failures"] = int(status.get("consecutive_failures", 0)) + 1
-tmp = f"{path}.tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(status, f, indent=2)
-    f.write("\n")
-os.replace(tmp, path)
+directory = os.path.dirname(os.path.abspath(path))
+fd, tmp = tempfile.mkstemp(dir=directory, prefix=".daily-sync.status.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(status, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
 }
 
@@ -196,16 +253,19 @@ status=0
 # re-solve at 02:17 can hang for many minutes or quietly change a dependency
 # under a production writer. The env is the checkout's (the release pins code,
 # not dependencies); `pixi install --frozen` there is the deliberate update.
+rm -f "$REPORT_FILE"
 timeout --kill-after=60 "$SYNC_TIMEOUT" \
-  "$PIXI" run --frozen --manifest-path "$REPO_ROOT/pixi.toml" pipeline sync >>"$LOG_FILE" 2>&1 || status=$?
+  "$PIXI" run --frozen --manifest-path "$REPO_ROOT/pixi.toml" pipeline sync \
+  --report-json "$REPORT_FILE" >>"$LOG_FILE" 2>&1 || status=$?
 
 FINISHED="$(date -Is)"
 if [ "$status" -eq 0 ]; then
-  write_status success 0 "$STARTED" "$FINISHED"
+  write_status success 0 "$STARTED" "$FINISHED" "$REPORT_FILE"
 elif [ "$status" -eq 124 ] || [ "$status" -eq 137 ] || [ "$status" -eq 143 ]; then
-  write_status timeout "$status" "$STARTED" "$FINISHED"
+  write_status timeout "$status" "$STARTED" "$FINISHED" "$REPORT_FILE"
 else
-  write_status failure "$status" "$STARTED" "$FINISHED"
+  write_status failure "$status" "$STARTED" "$FINISHED" "$REPORT_FILE"
 fi
-log "finished with status $status"
+outcome="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["last_attempt"]["outcome"])' "$STATUS_FILE" 2>/dev/null || echo unknown)"
+log "finished with status $status ($outcome)"
 exit "$status"

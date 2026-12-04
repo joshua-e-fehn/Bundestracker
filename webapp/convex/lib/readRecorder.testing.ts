@@ -184,6 +184,16 @@ export function recordingCtx(tables: Record<string, Row[]>): {
             order() {
               return finish
             },
+            // `for await` over a query: counts only the rows actually pulled,
+            // which is the point of walking lazily — a loop that breaks early
+            // has read what it consumed, not the whole range. `take` stays
+            // null, so a test can tell a walk from a bounded take.
+            async *[Symbol.asyncIterator]() {
+              for (const row of matching()) {
+                read.returned++
+                yield row
+              }
+            },
           }
           return finish
         },

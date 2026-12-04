@@ -8,12 +8,13 @@ import {
   type ScoreInputs,
   type ScoreWeights,
 } from "../lib/scoring"
+import { fullDataBasis } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { internalMutation, type MutationCtx, type QueryCtx, query } from "./_generated/server"
 import { activityDates } from "./activities"
 import { committeeCount } from "./committees"
 import { pageLimit, upsertRow, withId } from "./lib/ingest"
-import { mpLabel, photoFields, requireMandate } from "./mps"
+import { mpLabel, periodRoster, photoFields, requireMandate } from "./mps"
 import { activityScoreInput, scoreBreakdown } from "./schema"
 import { speechDates } from "./speeches"
 import { ballotDates, voteTallyByMonth } from "./votes"
@@ -589,6 +590,17 @@ export const getRankings = query({
      * it. This query returns the number, not the reading of it.
      */
     direction: v.optional(v.union(v.literal("asc"), v.literal("desc"))),
+    /**
+     * Leave out every member the board could not fairly name at its bottom:
+     * a mandate that does not cover the whole scoring window, or no DIP person
+     * identity. See `hasFullDataBasis` in lib/tenure.ts for the rule and why.
+     *
+     * Opt-in rather than implied by `direction: "asc"`, because the pipeline
+     * scripts (`score-period.py`, `verify-backfill.py`) read both ends of this
+     * index to *count* scored rows, and a filtered end would undercount them.
+     * The home page's bottom board passes it; nothing else needs to.
+     */
+    requireFullDataBasis: v.optional(v.boolean()),
   },
   returns: v.array(
     v.object({
@@ -621,13 +633,37 @@ export const getRankings = query({
     }),
   ),
   handler: async (ctx, args) => {
-    const rows = await ctx.db
+    const limit = pageLimit(args.limit, 50)
+    const ordered = ctx.db
       .query("activityScores")
       .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
         q.eq("wahlperiode", args.wahlperiode).eq("month", args.month),
       )
       .order(args.direction === "asc" ? "asc" : "desc")
-      .take(pageLimit(args.limit, 50))
+
+    let rows: Doc<"activityScores">[]
+    if (args.requireFullDataBasis === true) {
+      // The window and the crosswalk test are properties of the whole period,
+      // so the whole roster is read once — one indexed range, bounded by the
+      // roster (≤772 rows) like every whole-period board in convex/rankings.ts.
+      const roster = await periodRoster(ctx, args.wahlperiode)
+      const eligible = fullDataBasis(
+        [...roster.values()],
+        args.month === null ? null : monthWindow(args.month),
+      )
+      // Walked lazily off the index and stopped at `limit` kept rows, so the
+      // score reads are the excluded members passed over plus the page —
+      // never more than one score row per roster member.
+      rows = []
+      for await (const row of ordered) {
+        const mp = roster.get(row.mpInternalId)
+        if (mp === undefined || !eligible(mp)) continue
+        rows.push(row)
+        if (rows.length >= limit) break
+      }
+    } else {
+      rows = await ordered.take(limit)
+    }
 
     const ranked = []
     for (const [index, row] of rows.entries()) {

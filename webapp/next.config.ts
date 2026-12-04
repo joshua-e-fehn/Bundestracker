@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process"
 import type { NextConfig } from "next"
+import { type BuildInfo, resolveBuildInfo } from "./lib/build-info"
 
 /**
  * No `/api/auth/*` rewrite here, deliberately — see the ⚠ below before adding
@@ -53,6 +55,41 @@ import type { NextConfig } from "next"
  * 404 on every auth call in production, from a config entry that reads like
  * dead code.
  */
-const nextConfig: NextConfig = {}
+
+/**
+ * Release provenance (ENG-312), resolved once per build and inlined. See
+ * lib/build-info.ts for where the SHA comes from and why a CLI deploy has to
+ * pass it in.
+ *
+ * Cached in `process.env` as JSON. Next evaluates this file again in its build
+ * workers, and the inherited value keeps every worker on the same answer.
+ * Re-resolving would move `builtAt` by a few milliseconds and, once
+ * `NEXT_PUBLIC_GIT_SHA` is set, report `dirty: false` for a dirty local build.
+ */
+function git(args: string[]): string | null {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+  } catch {
+    return null
+  }
+}
+
+const BUILD_INFO_CACHE = "BUNDESTRACK_BUILD_INFO"
+process.env[BUILD_INFO_CACHE] ??= JSON.stringify(resolveBuildInfo(process.env, git))
+const build: BuildInfo = JSON.parse(process.env[BUILD_INFO_CACHE])
+
+const nextConfig: NextConfig = {
+  // The English spelling of the Impressum's address, for readers who guess it.
+  // Permanent: /impressum is the one canonical URL in both languages, because
+  // the site has no per-locale routes.
+  async redirects() {
+    return [{ source: "/imprint", destination: "/impressum", permanent: true }]
+  },
+  env: {
+    NEXT_PUBLIC_GIT_SHA: build.sha,
+    NEXT_PUBLIC_GIT_DIRTY: String(build.dirty),
+    NEXT_PUBLIC_BUILT_AT: build.builtAt ?? "",
+  },
+}
 
 export default nextConfig

@@ -4,6 +4,7 @@ import { SearchPage } from "@/components/search-page"
 import { CURRENT_WAHLPERIODE } from "@/lib/bundestag"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * Keyword search over parliamentary records, answering with MPs.
@@ -24,10 +25,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/search",
     title: t("search.title", locale),
     description: t("search.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function Search() {

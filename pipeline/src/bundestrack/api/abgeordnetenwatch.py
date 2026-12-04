@@ -55,7 +55,14 @@ from bundestrack.api.base import BundestagClient
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://www.abgeordnetenwatch.de/api/v2"
+#: The API's own host. Until 2026-11 the pipeline used `www.abgeordnetenwatch.de`,
+#: which now sits behind a BunnyCDN pull zone that answers the API path with a
+#: 307 to this host — and, from the production VPS since 2026-11-20, with a
+#: 403 "Establishing a secure connection" Bunny Shield bot challenge instead.
+#: This client never follows redirects (`api.base`), so either answer failed
+#: the enrichment stage every day (ENG-306). Measured 2026-12-04, one request,
+#: pipeline User-Agent: `307 location: https://api.abgeordnetenwatch.de/api/v2/…`.
+BASE_URL = "https://api.abgeordnetenwatch.de/api/v2"
 
 #: Bundestag legislature ids (§4.3). Coverage reaches back to 2005, so WP14 and
 #: WP15 have no entry and `_legislature` raises for them — which is the correct

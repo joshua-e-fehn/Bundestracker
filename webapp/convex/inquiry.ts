@@ -8,6 +8,7 @@ import {
   RULED_OUT_AS_OF,
 } from "../lib/inquiry"
 import { PARTY_KEYS, type PartyKey } from "../lib/parties"
+import { sittingMandates } from "../lib/tenure"
 import { query } from "./_generated/server"
 import { literalUnion } from "./lib/validators"
 
@@ -190,8 +191,13 @@ export const getQuorum = query({
     // inside `quorumSummary` — the same two steps `getFractionSizes` and
     // `foldFractionSizes` take, through the same functions, so this page and
     // the seating map cannot disagree about how large a Fraktion is.
+    // Who holds a seat, not every mandate row: a quarter of the members is a
+    // quarter of the chamber as it sits, and a departed member cannot sign a
+    // motion. `sittingMandates` is the rule `getFractionSizes` applies.
     const counts = new Map<string, number>()
-    for (const row of rows) counts.set(row.fraktion, (counts.get(row.fraktion) ?? 0) + 1)
+    for (const row of sittingMandates(rows)) {
+      counts.set(row.fraktion, (counts.get(row.fraktion) ?? 0) + 1)
+    }
     const sizes = [...counts.entries()].map(([fraktion, count]) => ({ fraktion, count }))
 
     const maxSize = Math.max(1, Math.min(4, Math.floor(args.maxSize ?? 3)))

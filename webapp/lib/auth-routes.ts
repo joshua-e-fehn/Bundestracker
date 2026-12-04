@@ -143,6 +143,10 @@ export const PUBLIC_PATHS = [
   // so a signed-out reader loading this page gets the documented defaults —
   // no weights, no follows — rather than anyone else's.
   "/settings",
+  // The Impressum. Public by law as much as by policy: § 5 DDG requires it to
+  // be always reachable, so it can never sit behind an account. `/imprint` is a
+  // redirect in next.config.ts and has no page of its own.
+  "/impressum",
 ]
 
 export function isPublicPath(pathname: string) {

@@ -5,6 +5,7 @@ import { PageHeading } from "@/components/page-heading"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/feed` — the chamber-wide activity feed, for the Wahlperiode `?wp=` names.
@@ -16,10 +17,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/feed",
     title: t("feed.title", locale),
     description: t("feed.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function FeedPage() {

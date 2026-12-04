@@ -194,6 +194,13 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
 
   const rows = (result?.rows ?? []) as RankingTableRow[]
   const total = result?.total ?? 0
+  // Only the two sortable boards read ascending, so only they can withhold.
+  const withheld =
+    board.kind === "metric"
+      ? (metricResult?.withheld ?? 0)
+      : board.kind === "normalised"
+        ? (normalisedResult?.withheld ?? 0)
+        : 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const sortField =
     sort?.field ??
@@ -329,6 +336,16 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
         // quietly holds 610 of 630 members reads as the whole chamber.
         <p className="text-muted-foreground text-xs">
           {t("rankings.normalisedUnrankable", { count: normalisedResult.unrankable })}
+        </p>
+      ) : null}
+
+      {withheld > 0 ? (
+        // Who an ascending read leaves out, and why. The bottom of a board is
+        // read as "least active", so it names only members with the full data
+        // basis (`hasFullDataBasis` in lib/tenure.ts) — and, like
+        // `normalisedUnrankable` above, a board that is short says so.
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.bottomWithheld", { count: withheld })}
         </p>
       ) : null}
 

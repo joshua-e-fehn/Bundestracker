@@ -42,7 +42,7 @@ import { readFileSync } from "node:fs"
  * the hero stays free as long as it still fits a 320px screen.
  */
 
-const source = readFileSync(new URL("./page.tsx", import.meta.url).pathname, "utf8")
+const source = readFileSync(new URL("./home-page.tsx", import.meta.url).pathname, "utf8")
 
 /** The file with comments stripped, so the prose above the `<h1>` — which
  * names `text-5xl` while explaining why it is not used — cannot satisfy a
