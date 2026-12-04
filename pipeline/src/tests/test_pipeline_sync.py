@@ -19,8 +19,6 @@ from pathlib import Path
 
 import pytest
 
-import pytest
-
 from bundestrack.api.base import BundestagAPIError
 from bundestrack.api.stammdaten import StammdatenClient
 from bundestrack.config import Settings
