@@ -513,6 +513,11 @@ const de = {
   // "Bildnachweis:" because it sits under a picture where the shorter form is
   // the German convention and the longer one is a form label.
   "mp.photoCredit": "Foto: {credit}",
+  // A credit that does not itself name the Bundestag (most members supply
+  // their own portrait) still names it as the source, as §4 of the
+  // Bilddatenbank terms asks — see `portraitCredit` in lib/bundestag.ts.
+  "mp.photoCreditVia": "Foto: {credit} / Deutscher Bundestag",
+  "mp.photoUnavailable": "Porträt nicht verfügbar",
 
   // --- contact ---
   //
@@ -1839,6 +1844,9 @@ const de = {
   "about.sources.awLink": "abgeordnetenwatch-API",
   // Die Lizenz- und Zurechnungsfrage, kurz. §10 der Recherche verlangt beides:
   // Quelle nennen, keine Billigung suggerieren.
+  "about.sources.portraits":
+    "Die Porträtfotos der Abgeordneten werden direkt von bundestag.de geladen und nicht auf dieser Seite gespeichert. Sie stehen unter den Nutzungsbedingungen der Bilddatenbank des Deutschen Bundestages; Fotograf:in oder Agentur steht jeweils unter dem Bild auf der Profilseite und erscheint beim Darüberfahren über jedem kleinen Porträt. Lässt sich ein Foto nicht laden, zeigt die Seite die Initialen.",
+  "about.sources.portraitsLink": "Nutzungsbedingungen der Bilddatenbank",
   "about.sources.attribution":
     "Quelle aller amtlichen Angaben ist der Deutsche Bundestag. Bundestracker ist kein Angebot des Bundestages und wird von ihm weder betrieben noch geprüft.",
 
@@ -2632,6 +2640,8 @@ const en: Dictionary = {
   "mp.stillServing": "in office",
   "mp.noBiography": "No biographical details are recorded for this electoral period.",
   "mp.photoCredit": "Photo: {credit}",
+  "mp.photoCreditVia": "Photo: {credit} / German Bundestag",
+  "mp.photoUnavailable": "Portrait unavailable",
 
   // --- contact ---
   //
@@ -3474,6 +3484,9 @@ const en: Dictionary = {
   "about.sources.openDataLink": "The Bundestag's open data portal",
   "about.sources.dipLink": "The DIP API",
   "about.sources.awLink": "The abgeordnetenwatch API",
+  "about.sources.portraits":
+    "Members' portrait photographs are loaded directly from bundestag.de and are not stored on this site. They are used under the terms of the German Bundestag's picture database; the photographer or agency is printed under the picture on each profile page and appears on hover over every small portrait. Where a photo cannot be loaded, the page shows initials instead.",
+  "about.sources.portraitsLink": "Picture database terms of use",
   "about.sources.attribution":
     "The source of all official figures is the German Bundestag. Bundestracker is not a Bundestag service and is neither operated nor reviewed by it.",
 

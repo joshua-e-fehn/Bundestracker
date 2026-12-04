@@ -9,7 +9,13 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { formatNumber } from "@/lib/bundestag"
 import type { TranslationKey } from "@/lib/i18n"
-import { ABGEORDNETENWATCH_URL, BUNDESTAG_OPEN_DATA_URL, DIP_URL, REPO_URL } from "@/lib/links"
+import {
+  ABGEORDNETENWATCH_URL,
+  BUNDESTAG_OPEN_DATA_URL,
+  BUNDESTAG_PICTURE_TERMS_URL,
+  DIP_URL,
+  REPO_URL,
+} from "@/lib/links"
 import { DEFAULT_WEIGHTS, SCORE_COMPONENTS, type ScoreComponent } from "@/lib/scoring"
 import { cn } from "@/lib/utils"
 
@@ -434,6 +440,16 @@ function DataSources() {
           {t("about.sources.openDataLink")}
         </ExternalLink>
         <ExternalLink href={ABGEORDNETENWATCH_URL}>{t("about.sources.awLink")}</ExternalLink>
+      </p>
+
+      {/* The portraits are the one thing on the site that is not open data:
+          they are hotlinked under the Bilddatenbank terms, whose §4 asks for
+          the credit that components/mp-photo.tsx prints. */}
+      <Prose>{t("about.sources.portraits")}</Prose>
+      <p className="text-sm">
+        <ExternalLink href={BUNDESTAG_PICTURE_TERMS_URL}>
+          {t("about.sources.portraitsLink")}
+        </ExternalLink>
       </p>
 
       {/* §10 of docs/api-research.md requires both halves: name the source, and
