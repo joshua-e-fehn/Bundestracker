@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { t } from "./i18n"
-import { outcomeKey, outcomeTone, TRANSLATABLE_OUTCOMES } from "./vote-outcomes"
+import { outcomeKey, outcomeTone, TRANSLATABLE_OUTCOMES, todayIso } from "./vote-outcomes"
 
 /**
  * The two rules that read a ballot's published outcome.
@@ -103,5 +103,43 @@ describe("the German dictionary values are the stored strings", () => {
       expect(t(key, "en").length, tenor).toBeGreaterThan(0)
       expect(t(key, "en"), tenor).not.toBe(t(key, "de"))
     }
+  })
+})
+
+describe("ENG-303: empty outcomes and the WP21 tenors", () => {
+  test("an empty result on a past ballot is unpublished, not pending", () => {
+    // The 2026-11-27 budget vote was decided; "Ausstehend" claimed otherwise.
+    expect(outcomeTone("", "2026-11-27", "2026-12-04")).toBe("unpublished")
+  })
+
+  test("only a ballot held today is still pending", () => {
+    expect(outcomeTone("", "2026-12-04", "2026-12-04")).toBe("pending")
+    // A caller that does not know the date keeps the old reading.
+    expect(outcomeTone("")).toBe("pending")
+  })
+
+  test("todayIso is the UTC calendar day", () => {
+    expect(todayIso(new Date("2026-12-04T23:30:00Z"))).toBe("2026-12-04")
+  })
+
+  test("Zustimmung is an adoption, though it contains neither 'annahme' nor 'angenommen'", () => {
+    expect(outcomeTone("Zustimmung")).toBe("passed")
+    expect(outcomeKey("Zustimmung")).toBe("votes.outcome.zustimmung")
+  })
+
+  test("rejection is tested before adoption", () => {
+    // DIP's remark beside a defeat reads "Annahme der Beschlussempfehlung auf
+    // Ablehnung"; a tenor carrying both words is a rejection.
+    expect(outcomeTone("Ablehnung der Vorlage")).toBe("rejected")
+    expect(outcomeTone("Annahme der Beschlussempfehlung auf Ablehnung")).toBe("rejected")
+    expect(outcomeTone("Ablehnung des Änderungsantrags")).toBe("rejected")
+    expect(outcomeKey("Ablehnung des Änderungsantrags")).toBe(
+      "votes.outcome.ablehnungDesAenderungsantrags",
+    )
+  })
+
+  test("the unpublished label is bilingual and says nothing about the result", () => {
+    expect(t("votes.outcome.unpublished", "de")).toBe("Ergebnis nicht erfasst")
+    expect(t("votes.outcome.unpublished", "en")).toBe("Outcome not recorded")
   })
 })

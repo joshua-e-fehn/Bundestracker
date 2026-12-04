@@ -897,10 +897,18 @@ const de = {
   // `beschlusstenor` is free text (§3.2), so an unrecognised outcome keeps its
   // own German words rather than being rounded to the nearest translation.
   "votes.outcome.pending": "Ausstehend",
+  // ENG-303: a past ballot whose outcome is not in our data. Not "ausstehend" —
+  // the chamber did decide; DIP just has not published a result this ballot
+  // could be matched to.
+  "votes.outcome.unpublished": "Ergebnis nicht erfasst",
+  "votes.outcome.unpublishedHint":
+    "Für diese Abstimmung liegt in DIP kein eindeutig zuordenbares Ergebnis vor. Das Ergebnis wird nicht aus den Stimmzahlen abgeleitet, weil manche Beschlüsse eine besondere Mehrheit erfordern.",
   "votes.outcome.annahme": "Annahme",
   "votes.outcome.ablehnung": "Ablehnung",
   "votes.outcome.annahmeDerVorlage": "Annahme der Vorlage",
   "votes.outcome.ablehnungDerVorlage": "Ablehnung der Vorlage",
+  "votes.outcome.ablehnungDesAenderungsantrags": "Ablehnung des Änderungsantrags",
+  "votes.outcome.zustimmung": "Zustimmung",
   "votes.outcome.annahmeInAusschussfassung": "Annahme in Ausschussfassung",
   "votes.outcome.ueberweisung": "Überweisung",
   "votes.outcome.erledigt": "Erledigt",
@@ -2846,10 +2854,15 @@ const en: Dictionary = {
   // them do not have. "Annahme in Ausschussfassung" keeps its qualifier for the
   // same reason — the chamber adopted the committee's text, not the original.
   "votes.outcome.pending": "Pending",
+  "votes.outcome.unpublished": "Outcome not recorded",
+  "votes.outcome.unpublishedHint":
+    "DIP has not published an outcome that can be matched to this ballot unambiguously. The outcome is not inferred from the vote counts, because some decisions require a special majority.",
   "votes.outcome.annahme": "Adopted",
   "votes.outcome.ablehnung": "Rejected",
   "votes.outcome.annahmeDerVorlage": "Motion adopted",
   "votes.outcome.ablehnungDerVorlage": "Motion rejected",
+  "votes.outcome.ablehnungDesAenderungsantrags": "Amendment rejected",
+  "votes.outcome.zustimmung": "Approved",
   "votes.outcome.annahmeInAusschussfassung": "Adopted as amended in committee",
   "votes.outcome.ueberweisung": "Referred to committee",
   "votes.outcome.erledigt": "Concluded",
