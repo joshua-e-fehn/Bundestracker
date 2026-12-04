@@ -43,6 +43,13 @@ def host(tmp_path: Path) -> dict[str, Path]:
         f'  exec "{sys.executable}" -c "${{@: -1}}"\n'
         "fi\n"
         f'echo "$PYTHONPATH|$*" >> "{calls}"\n'
+        # `--report-json PATH`: write STUB_REPORT verbatim there, as the CLI
+        # would write the run's per-stage report.
+        'if [ -n "${STUB_REPORT:-}" ]; then\n'
+        '  prev=""; for a in "$@"; do\n'
+        '    if [ "$prev" = "--report-json" ]; then printf %s "$STUB_REPORT" > "$a"; fi\n'
+        '    prev="$a"; done\n'
+        "fi\n"
         'if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi\n'
         'echo "stub pipeline output"\n'
         'exit "${STUB_EXIT:-0}"\n'
@@ -86,7 +93,10 @@ def test_a_successful_run_records_last_success_and_runs_the_shipped_code(host) -
     assert "last_failure" not in recorded
     pythonpath, args = host["calls"].read_text().strip().split("|")
     assert pythonpath.startswith(str(SCRIPT.parents[1] / "pipeline" / "src"))
-    assert args == f"run --frozen --manifest-path {host['repo']}/pixi.toml pipeline sync"
+    assert args == (
+        f"run --frozen --manifest-path {host['repo']}/pixi.toml pipeline sync "
+        f"--report-json {host['logs']}/daily-sync.report.json"
+    )
     log = (host["logs"] / "daily-sync.log").read_text()
     assert f"target={TARGET}.convex.site" in log, "the log names the host writes go to"
     assert "stub pipeline output" in log
@@ -102,6 +112,90 @@ def test_a_failed_stage_is_a_recorded_failure_and_keeps_the_last_success(host) -
     assert recorded["last_failure"]["exit_code"] == 1
     assert recorded["last_success"]["exit_code"] == 0, "a failure must not erase it"
     assert recorded["consecutive_failures"] == 1
+
+
+def _report(outcome: str, *failed: tuple[str, str]) -> str:
+    stages = [{"name": "roster", "tier": "core", "outcome": "ok"}]
+    stages += [
+        {"name": name, "tier": tier, "outcome": "failed", "error": "403 from upstream"}
+        for name, tier in failed
+    ]
+    return json.dumps({"mode": "sync", "wahlperiode": 21, "outcome": outcome, "stages": stages})
+
+
+def test_a_degraded_run_is_its_own_outcome_and_still_a_core_success(host) -> None:
+    """ENG-306: 14 red days over an optional source's 403, while the records
+    ingested. Degraded is a success for freshness, distinct in the record."""
+    run(host)
+    first = status(host)["last_success_at"]
+    run(host, STUB_EXIT="1")
+
+    result = run(host, STUB_REPORT=_report("degraded", ("enrichment", "optional")))
+
+    assert result.returncode == 0, result.stderr
+    recorded = status(host)
+    assert recorded["last_attempt"]["outcome"] == "degraded"
+    assert recorded["last_degraded"]["stages"][1] == {
+        "name": "enrichment",
+        "tier": "optional",
+        "outcome": "failed",
+        "error": "403 from upstream",
+    }
+    assert recorded["last_core_success_at"] == recorded["last_attempt"]["finished"]
+    assert recorded["last_success_at"] == first, "degraded is not a full success"
+    assert recorded["consecutive_failures"] == 0
+    assert recorded["consecutive_degraded"] == 1
+    assert "(degraded)" in (host["logs"] / "daily-sync.log").read_text()
+
+
+def test_degraded_runs_count_up_until_a_full_success(host) -> None:
+    degraded = _report("degraded", ("seating", "optional"))
+    run(host, STUB_REPORT=degraded)
+    run(host, STUB_REPORT=degraded)
+    assert status(host)["consecutive_degraded"] == 2
+    assert "last_success" not in status(host)
+
+    run(host, STUB_REPORT=_report("success"))
+
+    recorded = status(host)
+    assert recorded["consecutive_degraded"] == 0
+    assert recorded["last_attempt"]["outcome"] == "success"
+    assert recorded["last_success_at"] == recorded["last_core_success_at"]
+
+
+def test_a_core_failure_records_its_stages_and_keeps_last_core_success(host) -> None:
+    run(host)
+    core_success = status(host)["last_core_success_at"]
+
+    result = run(host, STUB_EXIT="1", STUB_REPORT=_report("failure", ("activities", "core")))
+
+    assert result.returncode == 1
+    recorded = status(host)
+    assert recorded["last_attempt"]["outcome"] == "failure"
+    assert recorded["last_failure"]["stages"][1]["name"] == "activities"
+    assert recorded["last_core_success_at"] == core_success
+    assert recorded["consecutive_failures"] == 1
+
+
+def test_a_report_left_by_an_earlier_run_is_not_attributed_to_this_one(host) -> None:
+    host["logs"].mkdir(parents=True, exist_ok=True)
+    (host["logs"] / "daily-sync.report.json").write_text(
+        _report("degraded", ("enrichment", "optional"))
+    )
+
+    run(host)
+
+    assert status(host)["last_attempt"]["outcome"] == "success"
+    assert "stages" not in status(host)["last_attempt"]
+
+
+def test_a_corrupt_status_file_is_replaced_not_fatal(host) -> None:
+    host["logs"].mkdir(parents=True, exist_ok=True)
+    (host["logs"] / "daily-sync.status.json").write_text("{half a docu")
+
+    assert run(host).returncode == 0
+    assert status(host)["last_attempt"]["outcome"] == "success"
+    assert not list(host["logs"].glob(".daily-sync.status.*.tmp")), "no temp file left behind"
 
 
 def test_the_wrong_deployment_is_refused_before_anything_runs(host) -> None:
