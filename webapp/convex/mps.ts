@@ -148,6 +148,26 @@ export async function mpLabel(
   }
 }
 
+/**
+ * The roster for one period, by `internalId`.
+ *
+ * Read once per query and shared by every row, rather than `mpLabel` per row.
+ * `mpLabel` is the right tool for a handful of rows and the wrong one for 630 —
+ * it is an indexed lookup each, so a leaderboard would issue 630 of them where
+ * one indexed range over a 630-row period does. Bounded by the roster (772 rows
+ * at the largest, WP20), which is what every whole-period board here relies on.
+ */
+export async function periodRoster(
+  ctx: QueryCtx,
+  wahlperiode: number,
+): Promise<Map<string, Doc<"mps">>> {
+  const rows = await ctx.db
+    .query("mps")
+    .withIndex("by_wahlperiode_and_fraktion", (q) => q.eq("wahlperiode", wahlperiode))
+    .collect()
+  return new Map(rows.map((mp) => [mp.internalId, mp]))
+}
+
 /** The pair every portrait is rendered from. Declared once so a query returning
  * a photo cannot omit the credit by leaving a field out of its validator — the
  * type error is the point.

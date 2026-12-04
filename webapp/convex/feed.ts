@@ -2,10 +2,10 @@ import { paginationOptsValidator } from "convex/server"
 import { v } from "convex/values"
 import { EVENT_TYPES } from "../lib/taxonomy"
 import type { Doc } from "./_generated/dataModel"
-import { type QueryCtx, query } from "./_generated/server"
+import { query } from "./_generated/server"
 import { activityEventDoc } from "./activityEvents"
 import { withId } from "./lib/ingest"
-import { photoFields } from "./mps"
+import { periodRoster, photoFields } from "./mps"
 import { eventType } from "./schema"
 
 /**
@@ -114,14 +114,6 @@ function join(rows: Doc<"activityEvents">[], mps: Map<string, Doc<"mps">>) {
   })
 }
 
-async function roster(ctx: QueryCtx, wahlperiode: number): Promise<Map<string, Doc<"mps">>> {
-  const rows = await ctx.db
-    .query("mps")
-    .withIndex("by_wahlperiode_and_fraktion", (q) => q.eq("wahlperiode", wahlperiode))
-    .collect()
-  return new Map(rows.map((mp) => [mp.internalId, mp]))
-}
-
 // --- the feed -------------------------------------------------------------
 
 /**
@@ -164,7 +156,7 @@ export const getFeed = query({
             .order("desc")
             .paginate(args.paginationOpts)
 
-    const mps = await roster(ctx, args.wahlperiode)
+    const mps = await periodRoster(ctx, args.wahlperiode)
     const joined = join(result.page, mps)
 
     const fraktion = args.fraktion
@@ -224,7 +216,7 @@ export const getFeedFilterOptions = query({
       })
     }
 
-    const mps = await roster(ctx, args.wahlperiode)
+    const mps = await periodRoster(ctx, args.wahlperiode)
     const fraktionen = new Map<string, number>()
     for (const mp of mps.values()) {
       fraktionen.set(mp.fraktion, (fraktionen.get(mp.fraktion) ?? 0) + 1)
