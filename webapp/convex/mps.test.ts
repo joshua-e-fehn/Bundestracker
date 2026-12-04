@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { Validator } from "convex/values"
-import { listPeriods, mpDoc, photoFields } from "./mps"
+import type { MutationCtx } from "./_generated/server"
+import { recordingCtx } from "./lib/readRecorder.testing"
+import { listPeriods, mpDoc, mpUpsertInput, photoFields, upsertMPs } from "./mps"
 import schema, { mpInput } from "./schema"
 
 /**
@@ -324,5 +326,99 @@ describe("getMPMandates", () => {
     expect(declared.has("wahlperiode")).toBe(true)
     expect(declared.has("name")).toBe(true)
     expect(declared.has("internalId")).toBe(true)
+  })
+})
+
+/**
+ * The roster upsert must not erase the DIP crosswalk (ENG-334).
+ *
+ * `dipPersonId` is resolved by a later stage than the roster, so most roster
+ * posts have nothing to say about it. They used to send null, and the patch
+ * applied it: on 2026-07-31 every stored id in WP18–20 went to null (0/700 in
+ * prod for WP19 and WP20, against 631/635 for WP21), detaching thousands of
+ * attributed motions. Same class as the 2026-07-29 enrichment blanking above.
+ */
+describe("upsertMPs and the DIP crosswalk", () => {
+  type Row = Record<string, unknown> & { _id: string }
+  type Handler = (
+    ctx: MutationCtx,
+    args: { mps: Array<Record<string, unknown>> },
+  ) => Promise<{ inserted: number; updated: number }>
+  const handler = (upsertMPs as unknown as { _handler: Handler })._handler
+
+  /** `recordingCtx`'s reads, plus the two writes `upsertRow` makes. */
+  function mutationCtx(tables: Record<string, Row[]>) {
+    const { ctx } = recordingCtx(tables)
+    const db = Object.assign(Object.create(Object.getPrototypeOf(ctx.db)), ctx.db, {
+      async insert(table: string, doc: Record<string, unknown>) {
+        const _id = `${table}-${tables[table].length}`
+        tables[table].push({ ...doc, _id })
+        return _id
+      },
+      async patch(id: string, fields: Record<string, unknown>) {
+        const rows = tables.mps
+        const index = rows.findIndex((row) => row._id === id)
+        rows[index] = { ...rows[index], ...fields }
+      },
+    })
+    return { db } as unknown as MutationCtx
+  }
+
+  const roster = (extra: Record<string, unknown> = {}) => ({
+    internalId: "bt-11004011",
+    stammdatenId: "11004011",
+    name: "Steffen Bilger",
+    vorname: "Steffen",
+    nachname: "Bilger",
+    ortsZusatz: null,
+    praefix: null,
+    party: "CDU",
+    fraktion: "CDU/CSU",
+    constituency: null,
+    wahlperiode: 20,
+    bio: null,
+    birthDate: null,
+    profession: null,
+    electionMethod: null,
+    datesInOffice: null,
+    ...extra,
+  })
+
+  const linked = (): Record<string, Row[]> => ({
+    mps: [{ ...roster(), _id: "mps-0", dipPersonId: "1013", createdAt: 1, updatedAt: 1 }],
+  })
+
+  test("a roster post without the key keeps the stored id", async () => {
+    const tables = linked()
+    await handler(mutationCtx(tables), { mps: [roster({ fraktion: "SPD" })] })
+    expect(tables.mps[0].dipPersonId).toBe("1013")
+    // The rest of the patch still lands.
+    expect(tables.mps[0].fraktion).toBe("SPD")
+  })
+
+  test("a roster post with null keeps the stored id too", async () => {
+    // What a pipeline still running the pre-fix transform sends.
+    const tables = linked()
+    await handler(mutationCtx(tables), { mps: [roster({ dipPersonId: null })] })
+    expect(tables.mps[0].dipPersonId).toBe("1013")
+  })
+
+  test("a roster post with an id writes it", async () => {
+    const tables = linked()
+    await handler(mutationCtx(tables), { mps: [roster({ dipPersonId: "2222" })] })
+    expect(tables.mps[0].dipPersonId).toBe("2222")
+  })
+
+  test("a new row without the key is stored unlinked, as null", async () => {
+    // Null, not absent: `listUnlinkedMPs` finds these with `.eq(…, null)`.
+    const tables: Record<string, Row[]> = { mps: [] }
+    const result = await handler(mutationCtx(tables), { mps: [roster()] })
+    expect(result).toEqual({ inserted: 1, updated: 0 })
+    expect(tables.mps[0].dipPersonId).toBeNull()
+  })
+
+  test("only the argument is optional, not the stored column", () => {
+    expect(isOptional(mpUpsertInput, "dipPersonId")).toBe(true)
+    expect(isOptional(schema.tables.mps.validator, "dipPersonId")).toBe(false)
   })
 })

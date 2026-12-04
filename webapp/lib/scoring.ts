@@ -198,11 +198,12 @@ export const DIP_PERSON_COMPONENTS = [
  * Whether a mandate's DIP-sourced figures may be missing rather than zero.
  *
  * True only when *both* hold: no DIP person id is stored, and not one DIP
- * record is attached. The column alone is not enough. Every roster re-post
- * from a resolver that has not run the crosswalk writes `dipPersonId: null`,
- * and in production that has blanked the column for whole closed periods
- * whose activities were attached correctly at ingest (688 of 700 WP20
- * mandates carry DIP records with a null id, measured 2026-12-04). A record
+ * record is attached. The column alone is not enough. Until ENG-334, every
+ * roster re-post from a resolver that had not run the crosswalk wrote
+ * `dipPersonId: null`, and in production that blanked the column for whole
+ * closed periods whose activities were attached correctly at ingest (688 of
+ * 700 WP20 mandates carry DIP records with a null id, measured 2026-12-04),
+ * and rows stay blank until the crosswalk is re-run for them. A record
  * attached to the mandate proves the crosswalk resolved it; only when there is
  * none is "unlinked" a live explanation for the zeros.
  */

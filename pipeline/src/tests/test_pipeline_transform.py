@@ -149,7 +149,9 @@ def test_the_roster_payload_matches_the_convex_mp_shape(resolver) -> None:
     bilger = payloads["bt-11004011"]
 
     assert bilger["stammdatenId"] == "11004011"
-    assert bilger["dipPersonId"] is None
+    # Not a Stammdaten field: see the DIP-crosswalk test below for why it is
+    # omitted rather than null before `link_dip_persons` has run.
+    assert "dipPersonId" not in bilger
     assert bilger["fraktion"] == "CDU/CSU"
     assert bilger["party"] == "CDU"
     assert bilger["wahlperiode"] == 21
@@ -356,6 +358,27 @@ def test_the_dip_id_reaches_the_roster_row_once_the_crosswalk_resolves(
         {"internalId": "bt-11003142", "wahlperiode": 21, "dipPersonId": "2222"},
         {"internalId": "bt-11004011", "wahlperiode": 21, "dipPersonId": "1013"},
     ]
+
+
+def test_an_unresolved_dip_id_is_omitted_not_sent_as_null(resolver) -> None:
+    """ENG-334: a roster post must not erase a stored DIP crosswalk.
+
+    The Convex upsert is a patch over exactly the keys present, and the
+    crosswalk is resolved by a later stage than the roster. A roster post from
+    a run that has not (yet) linked DIP persons — stage 1 on every run, and
+    every run of `scripts/run-enrichment.py` and `repair-vote-sources` — used to
+    send `dipPersonId: null`, which took every stored id in WP18–20 to null.
+    """
+    payloads = transform.roster_payloads(resolver)
+    assert payloads
+    assert all("dipPersonId" not in payload for payload in payloads)
+
+
+def test_the_dip_id_is_omitted_per_mp_not_per_post(linked_resolver) -> None:
+    # In the same post, a resolved id is sent and an unresolved one left out.
+    linked = {p["internalId"]: p for p in transform.roster_payloads(linked_resolver)}
+    assert linked["bt-11004011"]["dipPersonId"] == "1013"
+    assert "dipPersonId" not in linked["bt-11003639"]
 
 
 # --- enrichment -----------------------------------------------------------

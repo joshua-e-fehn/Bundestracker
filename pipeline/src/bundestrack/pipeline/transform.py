@@ -319,7 +319,6 @@ def mp_payload(
     payload: Payload = {
         "internalId": internal_id,
         "stammdatenId": mp.id,
-        "dipPersonId": dip_person_id,
         # Includes the Ortszusatz, which is part of the name and disambiguates
         # identical ones — `Hubertus Heil (Peine)` (§7.1).
         "name": name.display_name,
@@ -356,6 +355,13 @@ def mp_payload(
     # comes from a source this run may not have reached — see the ⚠ above on
     # why an unresolved column is left out rather than sent as null.
     #
+    # The DIP crosswalk is omitted for the same reason as the enrichment
+    # columns: it is resolved by a *later* stage (`link_dip_persons`), so stage 1
+    # and any roster post that skips that stage — `scripts/run-enrichment.py`,
+    # `repair-vote-sources` — hold no id yet. Sent as null, that erased every
+    # stored id in WP18–20 (ENG-334); absent, the stored one is kept.
+    if dip_person_id is not None:
+        payload["dipPersonId"] = dip_person_id
     # Hotlinked, never rehosted, and never shown without `photoCredit`: these
     # are photographer-credited works rather than open-licensed ones (§6.5), so
     # the two fields are written as a pair and omitted as a pair.
