@@ -3,6 +3,7 @@
 import { ExternalLinkIcon } from "lucide-react"
 import Link from "next/link"
 import { BrandMark } from "@/components/brand-mark"
+import { BuildVersion } from "@/components/build-version"
 import { DataAsOf } from "@/components/data-as-of"
 import { FeedbackWidget } from "@/components/feedback-widget"
 import { LocaleToggle } from "@/components/locale-toggle"
@@ -59,6 +60,15 @@ export function SiteFooter() {
             >
               {t("nav.about")}
             </Link>
+            {/* The Impressum, on every page: § 5 DDG asks for it to be easily
+                recognisable and always reachable, which is what a footer link
+                is for. */}
+            <Link
+              href="/impressum"
+              className="rounded-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {t("footer.imprint")}
+            </Link>
             <a
               href={BUNDESTAG_OPEN_DATA_URL}
               target="_blank"
@@ -98,6 +108,7 @@ export function SiteFooter() {
                 credentials — see components/feedback-widget.tsx. */}
             <FeedbackWidget />
             <DataAsOf />
+            <BuildVersion />
             <p>{t("footer.builtBy")}</p>
           </div>
         </div>

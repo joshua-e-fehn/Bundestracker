@@ -145,3 +145,219 @@ export function normalisedScore(total: number, span: MandateSpan, asOf: string):
   if (months * DAYS_PER_MONTH < MIN_TENURE_DAYS) return null
   return Math.round((total / months) * 100) / 100
 }
+
+// --- who a bottom-of-ranking board may name -------------------------------
+
+/**
+ * The span a score row measures: a whole Wahlperiode, or one month of it.
+ *
+ * `to` is null while the period is still running — the same "open end means
+ * ongoing" convention `MandateSpan` follows, for the same reason: "until today"
+ * and "until a date" are different claims about who covered it.
+ */
+export type ScoringWindow = { from: string; to: string | null }
+
+/**
+ * The scoring window of a period, read off its own roster.
+ *
+ * Derived from the mandates rather than from a table of constitution dates,
+ * because the roster is what the scores were computed over and it exists for
+ * every period the site holds (lib/lame-duck.ts's `ELECTORAL_TERMS` covers
+ * three). The period opens at its earliest mandate start, and closes at its
+ * latest mandate end — or stays open if any member is still serving.
+ *
+ * `month` narrows it to that calendar month, clamped to the period: WP21 was
+ * constituted on 2025-03-25, and without the clamp nobody would "cover"
+ * 2025-03-01…31 and that month's board would be empty.
+ *
+ * Null when no member has a usable span — there is then no window, and no
+ * member can be shown to have covered one.
+ */
+export function scoringWindow(
+  spans: Iterable<MandateSpan>,
+  month: { from: string; to: string } | null = null,
+): ScoringWindow | null {
+  let from: string | null = null
+  let to: string | null = null
+  let open = false
+  for (const span of spans) {
+    if (!span) continue
+    if (from === null || span.start < from) from = span.start
+    if (span.end === null) open = true
+    else if (to === null || span.end > to) to = span.end
+  }
+  if (from === null) return null
+  const period: ScoringWindow = { from, to: open ? null : to }
+  if (month === null) return period
+  return {
+    from: month.from > period.from ? month.from : period.from,
+    to: period.to !== null && period.to < month.to ? period.to : month.to,
+  }
+}
+
+/** Whether a mandate ran through the whole of `window` — sworn in no later than
+ * it opened, and not ausgeschieden before it closed. A window still open is
+ * covered only by a mandate still open; any end date is a departure. */
+export function coversWindow(span: MandateSpan, window: ScoringWindow): boolean {
+  if (!span) return false
+  if (span.start > window.from) return false
+  if (span.end === null) return true
+  return window.to !== null && span.end >= window.to
+}
+
+/**
+ * Whether a member's DIP activities can have reached their score at all.
+ *
+ * Motions, questions, reports and bill sponsorships reach a member only through
+ * `dipPersonId` (§7.2, `from_dip_person_id` in pipeline/…/join.py), so a member
+ * the crosswalk never resolved scores zero on all four whatever they tabled.
+ *
+ * `periodHasCrosswalk` is whether *any* mandate of the period carries the id.
+ * When none does, the crosswalk was never persisted onto that roster — measured
+ * on prod: 0 of 700 WP20 and WP19 rows, whose scores nonetheless carry
+ * thousands of attributed motions — so a null there says nothing about this
+ * member and is not held against them. Within a period that has the crosswalk,
+ * a null is a member it failed to resolve (4 of WP21's 635).
+ */
+export function hasDipIdentity(
+  mp: { dipPersonId: string | null },
+  periodHasCrosswalk: boolean,
+): boolean {
+  return !periodHasCrosswalk || mp.dipPersonId !== null
+}
+
+/**
+ * Whether a member may be named at the bottom of a ranking of totals.
+ *
+ * ## Why the bottom has a stricter rule than the top
+ *
+ * A low total is read as "this person did little", and two kinds of member
+ * reach the bottom for reasons that are not about what they did:
+ *
+ *  - **Part of the window, not all of it** (`coversWindow`). A successor sworn
+ *    in late, or a member who left mid-term, had less time to accumulate a
+ *    total. On prod WP21 two of the five names on the home board (Otte,
+ *    Foullong) had left in 2025.
+ *  - **No DIP person identity** (`hasDipIdentity`). The other three (Trabert,
+ *    Knodel, Mützenich) were members the crosswalk never resolved, so none of
+ *    their motions or questions could reach their score.
+ *
+ * Both are gaps in what we can measure rather than facts about the member, so
+ * the member is left off the board rather than named on it. The top needs no
+ * such rule: incomplete data only ever lowers a total.
+ */
+export function hasFullDataBasis(
+  mp: { datesInOffice: MandateSpan; dipPersonId: string | null },
+  window: ScoringWindow | null,
+  periodHasCrosswalk: boolean,
+): boolean {
+  if (window === null) return false
+  return hasDipIdentity(mp, periodHasCrosswalk) && coversWindow(mp.datesInOffice, window)
+}
+
+/**
+ * Which half of `hasFullDataBasis` a board needs.
+ *
+ *  - `"full"` — a board of totals: both the window and the DIP identity.
+ *  - `"identity"` — the per-month-in-office board, which already divides by
+ *    tenure and so compares a partial mandate fairly; only the missing DIP
+ *    identity still pushes a member down for want of data.
+ */
+export type BottomRule = "full" | "identity"
+
+/**
+ * The bottom-of-board rule for one period, ready to apply row by row.
+ *
+ * Takes the **whole** roster, not the rows a filter admitted: the window and
+ * the crosswalk test are properties of the period, and computing them over
+ * "CDU/CSU members from Bavaria" would move the window with the filter.
+ *
+ * `month` is `monthWindow(month)` from convex/activityScores.ts, or null for
+ * the period total.
+ */
+export function fullDataBasis<T extends { datesInOffice: MandateSpan; dipPersonId: string | null }>(
+  roster: readonly T[],
+  month: { from: string; to: string } | null,
+  rule: BottomRule = "full",
+): (mp: T) => boolean {
+  const periodHasCrosswalk = roster.some((mp) => mp.dipPersonId !== null)
+  if (rule === "identity") return (mp) => hasDipIdentity(mp, periodHasCrosswalk)
+  const window = scoringWindow(
+    roster.map((mp) => mp.datesInOffice),
+    month,
+  )
+  return (mp) => hasFullDataBasis(mp, window, periodHasCrosswalk)
+}
+
+// --- who holds a seat -------------------------------------------------------
+//
+// Here rather than in convex/stats.ts because four Convex modules (stats, mps,
+// seating, inquiry) need the same answer, and the answer is about
+// `datesInOffice` — this module's subject. Pure, so it is tested directly.
+
+/** Anything carrying a mandate span — an `mps` row, or a test fixture. */
+type Spanned = { datesInOffice: MandateSpan }
+
+/** Whether a mandate held its seat on `day` (an ISO date). Ends are exclusive:
+ * a seat handed over on one date is a succession, not two seats for a day. An
+ * unknown span counts throughout — it is unknown, not empty. */
+function sitsOn(row: Spanned, day: string): boolean {
+  const span = row.datesInOffice
+  if (!span) return true
+  return span.start <= day && (span.end === null || span.end > day)
+}
+
+/**
+ * The mandates that make up the chamber — the rows every seat count, the
+ * seating arc and the per-Fraktion totals are drawn from.
+ *
+ * ## While a period runs: who sits today
+ *
+ * An open `end` means still serving (convex/schema.ts), so the chamber is the
+ * open mandates. Members who left mid-period — the predecessor of every
+ * successor — are excluded here and nowhere else: their rows stay on the
+ * roster (`/mps`, profiles, rankings), because their record is real even though
+ * their seat is now someone else's. A missing `datesInOffice` counts as
+ * serving: the span is unknown rather than closed, and dropping those would
+ * under-report the chamber on a partial ingest.
+ *
+ * Before ENG-305 the arc and the group counts used every mandate row instead,
+ * so the dashboard printed "635 Sitze" beside "630 Abgeordnete" for WP21.
+ *
+ * ## Once it has ended: the chamber at its fullest
+ *
+ * ⚠ **A closed period has no open mandates at all.** Every WP20 row carries the
+ * dissolution as its `end`, so "who sits today" is nobody — which would set
+ * `empty` and have the home page say a full roster has no data. The honest
+ * figure is the seats the period held: the mandates in office on the day the
+ * most were (`peakSitting`). For the live period both rules give `635 − 5`.
+ */
+export function sittingMandates<Row extends Spanned>(rows: readonly Row[]): Row[] {
+  const open = rows.filter((row) => row.datesInOffice?.end == null)
+  return open.length > 0 ? open : peakSitting(rows)
+}
+
+/**
+ * The mandates in office on the day the most of them overlapped.
+ *
+ * Candidate days are the start dates: the count only rises when someone
+ * starts, so the maximum is always reached on one. Ties go to the **latest**
+ * such day — the chamber as it most recently stood at full strength, rather
+ * than an earlier composition of the same size. Quadratic in the worst case,
+ * which here is ~100 distinct start days × ~770 rows for the largest period:
+ * trivially inside one query.
+ *
+ * A row with no span sits throughout (see `sitsOn`); a roster made only of
+ * those has no candidate day and is returned whole.
+ */
+export function peakSitting<Row extends Spanned>(rows: readonly Row[]): Row[] {
+  const days = new Set<string>()
+  for (const row of rows) if (row.datesInOffice) days.add(row.datesInOffice.start)
+  if (days.size === 0) return [...rows]
+  let best: Row[] = []
+  for (const day of [...days].sort()) {
+    const sitting = rows.filter((row) => sitsOn(row, day))
+    if (sitting.length >= best.length) best = sitting
+  }
+  return best
+}

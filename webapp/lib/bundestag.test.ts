@@ -6,6 +6,7 @@ import {
   initials,
   occupationFields,
   occupationOf,
+  portraitCredit,
   protocolPdfUrl,
   safeExternalUrl,
   stateOf,
@@ -462,5 +463,33 @@ describe("safeExternalUrl", () => {
     expect(safeExternalUrl("  https://example.com/paper.pdf  ")).toBe(
       "https://example.com/paper.pdf",
     )
+  })
+})
+
+describe("portraitCredit", () => {
+  test("recognises credits that already name the Bundestag", () => {
+    for (const credit of [
+      "DBT/ Inga Haar",
+      "Deutscher Bundestag / Stella von Saldern",
+      "Alois Rainer/ DBT Inga Haar",
+      "Andreas Schwarz/ Bundestag",
+    ]) {
+      expect(portraitCredit(credit)?.namesBundestag).toBe(true)
+    }
+  })
+
+  test("a party group's name is not the Bundestag", () => {
+    // `SPD-Bundestagsfraktion` contains the word but is not the institution.
+    expect(portraitCredit("SPD-Bundestagsfraktion/ photothek")?.namesBundestag).toBe(false)
+    expect(portraitCredit("Photothek Media Lab")?.namesBundestag).toBe(false)
+  })
+
+  test("empty credits are no credit", () => {
+    expect(portraitCredit(null)).toBeNull()
+    expect(portraitCredit("   ")).toBeNull()
+    expect(portraitCredit("  Tobias Koch ")).toEqual({
+      credit: "Tobias Koch",
+      namesBundestag: false,
+    })
   })
 })

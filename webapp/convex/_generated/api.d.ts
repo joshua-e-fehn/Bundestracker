@@ -23,6 +23,7 @@ import type * as lib_auth from "../lib/auth.js";
 import type * as lib_githubToken from "../lib/githubToken.js";
 import type * as lib_ingest from "../lib/ingest.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as meta from "../meta.js";
 import type * as motions from "../motions.js";
 import type * as mps from "../mps.js";
 import type * as parties from "../parties.js";
@@ -61,6 +62,7 @@ declare const fullApi: ApiFromModules<{
   "lib/githubToken": typeof lib_githubToken;
   "lib/ingest": typeof lib_ingest;
   "lib/validators": typeof lib_validators;
+  meta: typeof meta;
   motions: typeof motions;
   mps: typeof mps;
   parties: typeof parties;

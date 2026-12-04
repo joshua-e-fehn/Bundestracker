@@ -5,6 +5,7 @@ import { PeriodScope } from "@/components/period-scope"
 import { Rankings } from "@/components/rankings"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/rankings` — the leaderboards, for the Wahlperiode `?wp=` names.
@@ -27,10 +28,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/rankings",
     title: t("rankings.title", locale),
     description: t("rankings.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function RankingsPage() {

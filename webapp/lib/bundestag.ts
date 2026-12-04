@@ -380,6 +380,34 @@ const NAME_PARTICLES = new Set([
   "le",
 ])
 
+/**
+ * The credit line under an MP portrait, in the form the Bundestag asks for.
+ *
+ * §4 of the Bilddatenbank terms (bilddatenbank.bundestag.de/site/nutzungsbedingungen,
+ * read 2026-12-04) requires the source as "Deutscher Bundestag (or DBT)/name of
+ * the photographer, agency where applicable", clearly attached to the picture.
+ *
+ * The stored `photoCredit` is whatever bundestag.de prints beside the portrait,
+ * and it is not always that form: 55 of 633 WP21 credits already name the
+ * Bundestag (`DBT/ Inga Haar`, `Deutscher Bundestag / Stella von Saldern`),
+ * while the rest name only a photographer or a party group
+ * (`Photothek Media Lab`, `SPD/ Maximilian König`) because members supply many
+ * of these photographs themselves. Prefixing "Deutscher Bundestag /" onto those
+ * would credit the Bundestag with a photograph it did not take, so the
+ * photographer is printed as recorded and the Bundestag is named as the
+ * *source* the picture was taken from, which it is in every case.
+ *
+ * Returns null when there is no credit. A portrait without one is not shown
+ * (see components/mp-photo.tsx), so there is never a line to print.
+ */
+export function portraitCredit(
+  credit: string | null | undefined,
+): { credit: string; namesBundestag: boolean } | null {
+  const trimmed = credit?.trim()
+  if (!trimmed) return null
+  return { credit: trimmed, namesBundestag: /\bDBT\b|\bBundestag\b/i.test(trimmed) }
+}
+
 export function initials(name: string): string {
   const words = name
     .replace(/\(.*?\)/g, " ") // the `(Fulda)` disambiguator, not part of a name

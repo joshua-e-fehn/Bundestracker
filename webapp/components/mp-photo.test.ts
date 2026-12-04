@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { MPPhoto, MPPhotoCredit } from "@/components/mp-photo"
+import { LocaleProvider } from "@/components/providers/locale-provider"
 
 /**
  * No MP portrait is rendered without its photographer credit.
@@ -68,5 +72,76 @@ describe("MP portraits carry their credit", () => {
       }
     }
     expect(missing).toEqual([])
+  })
+})
+
+/**
+ * What a reader actually gets, rendered (ENG-317). Server-rendered, so every
+ * portrait is in its first state: initials, with the image arriving only after
+ * the client loader has fetched it. That is also the state a reader is left in
+ * when bundestag.de will not serve the photo, which is the case worth pinning.
+ */
+describe("MPPhoto and MPPhotoCredit render", () => {
+  const PHOTO = "https://www.bundestag.de/resource/image/1/3x4/340/454/x/y/muster.jpg"
+
+  function render(element: React.ReactElement, locale: "de" | "en" = "de"): string {
+    return renderToStaticMarkup(
+      createElement(
+        LocaleProvider,
+        { initialLocale: locale, children: null } as Parameters<typeof LocaleProvider>[0],
+        element,
+      ),
+    )
+  }
+
+  test("initials are the first paint, with no image request in the HTML", () => {
+    const html = render(
+      createElement(MPPhoto, {
+        name: "Dr. Muster Beispiel",
+        photoUrl: PHOTO,
+        credit: "DBT/ Inga Haar",
+      }),
+    )
+    expect(html).toContain(">MB<")
+    expect(html).not.toContain("<img")
+    expect(html).toContain('data-portrait="idle"')
+  })
+
+  test("a portrait without a credit is never shown, and says nothing about one", () => {
+    const html = render(
+      createElement(MPPhoto, { name: "Muster Beispiel", photoUrl: PHOTO, credit: null }),
+    )
+    expect(html).toContain(">MB<")
+    expect(html).not.toContain("Foto:")
+  })
+
+  test("a credit naming the Bundestag is printed as recorded", () => {
+    const html = render(createElement(MPPhotoCredit, { photoUrl: PHOTO, credit: "DBT/ Inga Haar" }))
+    expect(html).toContain("Foto: DBT/ Inga Haar<")
+  })
+
+  test("a credit that does not name it gets the Bundestag as source, in both languages", () => {
+    const props = { photoUrl: PHOTO, credit: "Photothek Media Lab" }
+    expect(render(createElement(MPPhotoCredit, props), "de")).toContain(
+      "Foto: Photothek Media Lab / Deutscher Bundestag",
+    )
+    expect(render(createElement(MPPhotoCredit, props), "en")).toContain(
+      "Photo: Photothek Media Lab / German Bundestag",
+    )
+  })
+
+  test("no credit line without a photo or without a credit", () => {
+    expect(render(createElement(MPPhotoCredit, { photoUrl: null, credit: "DBT" }))).toBe("")
+    expect(render(createElement(MPPhotoCredit, { photoUrl: PHOTO, credit: "  " }))).toBe("")
+  })
+
+  test("the avatar announces the credit to screen readers unless a caption already does", () => {
+    const props = { name: "Muster Beispiel", photoUrl: PHOTO, credit: "Photothek Media Lab" }
+    expect(render(createElement(MPPhoto, props))).toContain(
+      '<span class="sr-only">Foto: Photothek Media Lab / Deutscher Bundestag</span>',
+    )
+    expect(render(createElement(MPPhoto, { ...props, creditShownSeparately: true }))).not.toContain(
+      "sr-only",
+    )
   })
 })

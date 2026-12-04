@@ -4,10 +4,11 @@ import { Suspense } from "react"
 import { CommitteeHeading } from "@/components/committee-heading"
 import { CommitteeMembers } from "@/components/committee-members"
 import { PeriodScope } from "@/components/period-scope"
-import { parseCommitteeParam } from "@/lib/committees"
+import { committeeHref, parseCommitteeParam } from "@/lib/committees"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
-import { parsePeriodParam, PERIOD_PARAM } from "@/lib/period"
+import { pageMetadata } from "@/lib/page-metadata"
+import { PERIOD_PARAM, parsePeriodParam } from "@/lib/period"
 
 /**
  * `/committees/[id]` — one committee's roster.
@@ -76,10 +77,12 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   // → header → German precedence. The committee's own name rides the title
   // untranslated: it is a proper noun in either language, and Stammdaten prints
   // only the German form.
-  return {
+  return pageMetadata({
+    path: committeeHref(committeeName),
     title: `${committeeName} — ${t("committees.title", locale)}`,
     description: t("committees.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default async function CommitteePage({ params, searchParams }: Params) {

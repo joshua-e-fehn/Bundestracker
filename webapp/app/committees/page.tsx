@@ -5,6 +5,7 @@ import { PageHeading } from "@/components/page-heading"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/committees` — the directory of standing committees for the Wahlperiode
@@ -45,10 +46,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/committees",
     title: t("committees.title", locale),
     description: t("committees.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function CommitteesPage() {

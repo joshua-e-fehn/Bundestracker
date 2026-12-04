@@ -76,7 +76,7 @@ from bundestrack.models.enrichment import MPProfileLink, normalise_printed_name
 from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
 from bundestrack.pipeline.join import MPResolver
-from bundestrack.pipeline.load import BatchResult, ConvexLoader
+from bundestrack.pipeline.load import BatchResult, ConvexError, ConvexLoader
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -110,6 +110,17 @@ STREAM_BATCH = 500
 #: none is well past the noise floor. See L2 in
 #: `/tmp/review-source-backed-ingestion-gaps.md`.
 EXPLANATION_DRIFT_THRESHOLD = 2000
+
+
+#: Known, unchanged ballots an incremental vote sync reads past before it stops
+#: (ENG-304). The Bundestag sometimes re-publishes a ballot's workbook under a
+#: new URL and lets the old one 404 — WP21 sitting 108 was replaced behind six
+#: newer ballots — so stopping at the *first* stored ballot never notices it.
+#: Comparing a listing link against the stored URLs costs no download, so this
+#: only bounds how many listing pages a daily run reads: one page's worth (30
+#: rows, `api.votes.LIST_PAGE_SIZE`). Older replacements are what
+#: `repair_vote_sources` is for.
+UNCHANGED_BALLOTS_BEFORE_STOP = 30
 
 
 @dataclass
@@ -257,6 +268,14 @@ class Pipeline:
         #: ambiguous join is not a join, and a wrong `dipVorgangId` would
         #: attach a member's §31 declaration to a vote they did not cast it on.
         self._ambiguous_ballot_keys: set[transform.BallotKey] = set()
+        #: `(sitting, yes, no, abstain)` → what DIP says the chamber decided,
+        #: from the same walk and under the same rule as `_ballot_vorgaenge`:
+        #: a key that two batches disagree on lands in `_ambiguous_outcome_keys`
+        #: and never comes back. A key whose *procedure* is ambiguous carries no
+        #: outcome either — an outcome is only attached through an unambiguous
+        #: link. See `transform.ballot_outcome_index`.
+        self._ballot_outcomes: dict[transform.BallotKey, transform.BallotOutcome] = {}
+        self._ambiguous_outcome_keys: set[transform.BallotKey] = set()
 
     def close(self) -> None:
         for client in (
@@ -662,6 +681,29 @@ class Pipeline:
                     continue
                 self._ballot_vorgaenge[key] = vorgang_id
 
+            for key, outcome in transform.ballot_outcome_index(batch).items():
+                if key in self._ambiguous_outcome_keys:
+                    continue
+                existing_outcome = self._ballot_outcomes.get(key)
+                if existing_outcome is not None and existing_outcome != outcome:
+                    logger.warning(
+                        "Ballot key %s carries outcomes %r and %r across batches — "
+                        "dropping the outcome",
+                        key,
+                        existing_outcome.result,
+                        outcome.result,
+                    )
+                    self._ballot_outcomes.pop(key, None)
+                    self._ambiguous_outcome_keys.add(key)
+                    continue
+                self._ballot_outcomes[key] = outcome
+
+        # An outcome rides the procedure link: a key whose procedure turned out
+        # ambiguous (in any batch, including one after the outcome arrived)
+        # names no single decision, so it has no outcome to show.
+        for key in self._ambiguous_ballot_keys:
+            self._ballot_outcomes.pop(key, None)
+
         stage.result = result
         stage.notes.append(
             f"{positions} procedure steps scanned. A referral is a fact about a bill, not "
@@ -920,7 +962,13 @@ class Pipeline:
 
     # -- stage 8: votes ----------------------------------------------------
 
-    def load_votes(self, report: RunReport, *, incremental: bool) -> None:
+    def load_votes(
+        self,
+        report: RunReport,
+        *,
+        incremental: bool,
+        stop_after_unchanged: int | None = UNCHANGED_BALLOTS_BEFORE_STOP,
+    ) -> None:
         """Named-vote XLSX sheets → ballots and per-MP votes.
 
         The only source that records **absences** (§4.2), which is what makes
@@ -932,12 +980,35 @@ class Pipeline:
         pages from the newest and stops at the first ballot it has already
         stored — which is why `incremental` exists rather than a `since`.
 
+        **A stored ballot can come back under a new URL** (ENG-304): the
+        Bundestag re-publishes a workbook as a new blob and the old one 404s.
+        So an incremental run compares each listing link against the URLs
+        Convex stored (`votes/sources`) *before* downloading anything. A known
+        URL is an unchanged ballot and costs nothing; an unknown URL is
+        downloaded, and if its sheet's key is already stored it is a
+        replacement and is re-ingested — sheet, records and events, all
+        upserts on natural keys. The run stops after `stop_after_unchanged`
+        consecutive known URLs rather than at the first one; None walks the
+        whole listing, which is what `repair_vote_sources` passes.
+
+        When the stored URLs cannot be read (a dry run, or a deployment
+        without the route yet) it falls back to stopping at the first stored
+        key, which is what it did before.
+
         Rows whose name does not resolve are quarantined by the resolver, not
         dropped (§7.3): a dropped vote row is a vote that silently never
         happened, and it is unrecoverable from any other source.
         """
         stage = report.stage("votes")
         resolver = self._require_resolver()
+        if incremental and self._rewalk_ballots:
+            # A quarantined vote-sheet name resolves now (see `load_roster`).
+            # Its rows are in ballots already stored, which both early stops
+            # below — known URL, known key — would never reach (ENG-309).
+            stage.notes.append(
+                "A quarantined name now resolves — walking every ballot of the period"
+            )
+            incremental = False
         sheets = BatchResult("ballots")
         records = BatchResult("vote records")
         events = BatchResult("feed events")
@@ -945,6 +1016,13 @@ class Pipeline:
         skipped_out_of_period = 0
         seen_keys = set(self.state.ingested_ballots(self.wahlperiode))
         window = resolver.dump.wahlperiode_window(self.wahlperiode)
+        stored = self._stored_vote_sources(stage) if incremental else None
+        #: Keys this run has already settled, newest listing entry first — so a
+        #: listing that shows a ballot's old *and* new workbook keeps the newer
+        #: one rather than re-ingesting the two alternately, run after run.
+        settled: set[str] = set()
+        unchanged_streak = 0
+        replaced: list[str] = []
 
         for link in self.votes.iter_vote_links():
             if not link.has_data_sheet:
@@ -953,6 +1031,12 @@ class Pipeline:
                 # failure — and counted so the boundary stays visible.
                 skipped_pdf_only += 1
                 continue
+            if stored is not None and _before_period(link.date, window):
+                # Newest-first, so every later entry predates the period too.
+                # Without this a period with fewer stored ballots than the
+                # unchanged-streak bound would page the whole listing daily.
+                stage.notes.append("Reached ballots older than the period — stopping")
+                break
             if _outside_period(link.date, window):
                 # The listing is every ballot since 1949 and carries no period
                 # filter, so without this a WP18 backfill downloads ~500 sheets
@@ -961,6 +1045,17 @@ class Pipeline:
                 # declines to pay for a download whose date already says it
                 # cannot be ours.
                 skipped_out_of_period += 1
+                continue
+            if stored is not None and link.xlsx_url in stored.by_url:
+                # Already ingested from this exact workbook: nothing to download.
+                settled.add(stored.by_url[link.xlsx_url])
+                unchanged_streak += 1
+                if stop_after_unchanged is not None and unchanged_streak >= stop_after_unchanged:
+                    stage.notes.append(
+                        f"{unchanged_streak} consecutive ballots unchanged since they were "
+                        "ingested — stopping"
+                    )
+                    break
                 continue
             try:
                 sheet = self.votes.fetch_sheet(link)
@@ -971,12 +1066,21 @@ class Pipeline:
                 continue
 
             key = _ballot_key(sheet)
-            if incremental and key in seen_keys and not self._rewalk_ballots:
-                # The listing is newest-first, so the first already-stored
-                # ballot means everything after it is stored too.
+            if stored is None and incremental and key in seen_keys:
+                # No stored URLs to compare against, so the old rule: the
+                # listing is newest-first, and the first already-stored ballot
+                # means everything after it is stored too.
                 stage.notes.append(f"Reached an already-ingested ballot ({key}) — stopping")
                 break
+            if key in settled:
+                # An older listing entry for a ballot a newer one already
+                # settled this run — a superseded workbook still listed.
+                continue
+            if stored is not None and key in stored.by_key:
+                replaced.append(f"{key}: {stored.by_key[key]} → {link.xlsx_url}")
 
+            unchanged_streak = 0
+            settled.add(key)
             self._ingest_ballot(sheet, link, resolver, sheets, records, events)
             seen_keys.add(key)
             self.state.record_ballot(self.wahlperiode, key)
@@ -999,6 +1103,11 @@ class Pipeline:
                 f"{records.skipped} vote rows resolve to no WP{self.wahlperiode} mandate and "
                 f"were quarantined, not posted (§7.3): {', '.join(held)}"
             )
+        if replaced:
+            stage.notes.append(
+                f"{len(replaced)} ballot(s) re-published under a new URL and re-ingested: "
+                + "; ".join(replaced)
+            )
         if skipped_pdf_only:
             stage.notes.append(
                 f"{skipped_pdf_only} ballots are PDF-only (pre-~2012, §4.1) and have no data sheet"
@@ -1008,6 +1117,24 @@ class Pipeline:
                 f"{skipped_out_of_period} ballots are dated outside WP{self.wahlperiode} "
                 "and were not downloaded"
             )
+
+    def _stored_vote_sources(self, stage: StageReport) -> _StoredVoteSources | None:
+        """The period's stored ballot URLs, or None when they cannot be read.
+
+        None sends `load_votes` back to the key-based early stop. A failure to
+        read is a note, not a stage error: the run can still ingest new
+        ballots, it just cannot notice a replaced one this time.
+        """
+        try:
+            rows = self.loader.vote_sheet_sources(self.wahlperiode)
+        except ConvexError as error:
+            stage.notes.append(
+                f"Could not read stored ballot URLs ({error}) — replaced sheets not checked"
+            )
+            return None
+        if rows is None:
+            return None
+        return _StoredVoteSources.from_rows(self.wahlperiode, rows)
 
     def _ingest_ballot(
         self,
@@ -1039,6 +1166,10 @@ class Pipeline:
                         # under a different sitting or tally — both mean "no
                         # procedure", which is what the column stores.
                         dip_vorgang_id=self._ballot_vorgaenge.get(transform.ballot_key(sheet)),
+                        # The outcome, from the same join. None — and so no
+                        # `result` in the payload at all — when unresolved,
+                        # which keeps whatever an earlier run stored.
+                        outcome=self.ballot_outcome(sheet),
                     )
                 )
             )
@@ -1052,6 +1183,104 @@ class Pipeline:
                 transform.vote_event_payloads(sheet, resolver, title=title)
             )
         )
+
+    def ballot_outcome(self, sheet: VoteSheet) -> transform.BallotOutcome | None:
+        """This run's DIP outcome for one parsed ballot, or None if unresolved."""
+        return self._ballot_outcomes.get(transform.ballot_key(sheet))
+
+    # -- stage 8a: late outcomes on already-stored ballots ------------------
+
+    def patch_vote_outcomes(self, report: RunReport, *, max_pages: int = 200) -> dict[str, int]:
+        """Attach DIP outcomes to stored ballots that still have none (ENG-303).
+
+        `load_votes` only writes the ballots it downloads, and an incremental
+        sync stops at the first one already stored — so a ballot ingested
+        before DIP published its `beschlusstenor` would keep an empty result
+        forever. This pages the period's result-less ballots out of Convex
+        (`votes/missing-result`) and joins them against the outcomes the
+        referral stage collected in *this* run. A key the run did not see is
+        simply not patched.
+
+        Never writes an empty value and never rewrites a stored one: Convex
+        reports a differing stored tenor as a conflict and leaves it
+        (`backfillVoteSheetResult`). A ballot whose stored procedure disagrees
+        with the procedure this run's walk resolved for the same key is skipped
+        here too — the tally collided with some other decision, and attaching
+        that decision's outcome would be a guess.
+        """
+        stage = report.stage("vote-outcomes")
+        totals = {
+            "sheets_scanned": 0,
+            "patches_sent": 0,
+            "patched": 0,
+            "unchanged": 0,
+            "conflicts": 0,
+            "unknown": 0,
+        }
+        if not self._ballot_outcomes:
+            stage.notes.append("No DIP outcomes collected this run — nothing to attach")
+            return totals
+
+        cursor: dict[str, int] | None = None
+        for _ in range(max_pages):
+            response = self.loader.missing_vote_result(self.wahlperiode, cursor)
+            sheets = response.get("sheets", [])
+            totals["sheets_scanned"] += len(sheets)
+
+            patches = []
+            for sheet in sheets:
+                key = (
+                    int(sheet["sitzungnr"]),
+                    int(sheet["yesCount"]),
+                    int(sheet["noCount"]),
+                    int(sheet["abstainCount"]),
+                )
+                outcome = self._ballot_outcomes.get(key)
+                if outcome is None:
+                    continue
+                stored = sheet.get("dipVorgangId")
+                if stored is not None and stored != self._ballot_vorgaenge.get(key):
+                    logger.warning(
+                        "Ballot %s/%s is linked to procedure %s but its tally resolves "
+                        "to %s — not attaching an outcome",
+                        sheet["sitzungnr"],
+                        sheet["abstimmnr"],
+                        stored,
+                        self._ballot_vorgaenge.get(key),
+                    )
+                    continue
+                patches.append(
+                    {
+                        "sitzungnr": sheet["sitzungnr"],
+                        "abstimmnr": sheet["abstimmnr"],
+                        "result": outcome.result,
+                        "resultNote": outcome.note,
+                    }
+                )
+
+            if patches:
+                totals["patches_sent"] += len(patches)
+                result = self.loader.patch_vote_result(self.wahlperiode, patches)
+                for name in ("patched", "unchanged", "conflicts", "unknown"):
+                    totals[name] += result[name]
+
+            if response.get("done"):
+                break
+            cursor = response.get("nextCursor")
+            if cursor is None:
+                break
+        else:
+            logger.warning(
+                "Reached the %d-page ceiling attaching outcomes for WP%d",
+                max_pages,
+                self.wahlperiode,
+            )
+
+        stage.notes.append(
+            f"{totals['sheets_scanned']} result-less ballots scanned, "
+            f"{totals['patched']} given their DIP outcome, {totals['conflicts']} conflicts"
+        )
+        return totals
 
     # -- stage 8b: the vote-record scope migration -------------------------
 
@@ -1138,6 +1367,12 @@ class Pipeline:
             if seated is not None
             else "seating regenerated"
         )
+        # Seats are the occupied ones, not every mandate row (ENG-305), so a
+        # member who left loses their dot on the next run. Reported so the
+        # first run after that change — which removes several — is legible.
+        removed = response.get("removed")
+        if removed:
+            stage.notes.append(f"{removed} seats of members no longer sitting removed")
 
     # -- helpers -----------------------------------------------------------
 
@@ -1322,7 +1557,12 @@ def backfill_vote_vorgang(
     pipeline: Pipeline | None = None,
     max_pages: int = 200,
 ) -> dict[str, int]:
-    """Patch late `dipVorgangId` links onto already-ingested ballots (L3).
+    """Patch late `dipVorgangId` links and outcomes onto stored ballots (L3, ENG-303).
+
+    The outcome half (`Pipeline.patch_vote_outcomes`) reuses the same referral
+    walk and reports under `outcomes_*` keys: a ballot whose `result` is still
+    empty gets DIP's `beschlusstenor` if — and only if — its `(sitting, tally)`
+    resolved unambiguously.
 
     A bounded, idempotent alternative to `--full` backfill for the one class of
     miss that `sync` cannot repair on its own: a ballot ingested *before* its
@@ -1459,6 +1699,12 @@ def backfill_vote_vorgang(
                 max_pages,
                 wahlperiode,
             )
+
+        # The outcomes ride the same walk (ENG-303), and go second so the
+        # procedure links just patched are what the outcome pass checks against.
+        outcomes = run.patch_vote_outcomes(report, max_pages=max_pages)
+        for key, value in outcomes.items():
+            totals[f"outcomes_{key}"] = value
     finally:
         # Restore the referral mark to what the daily sync had before this
         # ran. The referral rows we just re-read have already been upserted
@@ -1468,6 +1714,47 @@ def backfill_vote_vorgang(
         run.state.restore_watermark(wahlperiode, STREAM_REFERRALS, watermark_before)
         _finish(run, report, owned=owned)
     return totals
+
+
+def repair_vote_sources(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Re-ingest every ballot in a period whose stored XLSX URL is stale (ENG-304).
+
+    The repair for ballots replaced before the daily sync could notice them, or
+    further back than its unchanged-streak bound reaches. It walks the period's
+    whole listing and compares each link against the stored URLs, exactly as
+    `load_votes` does on a sync, but never stops early. A link whose URL is
+    already stored costs no download, so the cost is the listing pages plus one
+    sheet per ballot that actually changed (or is new).
+
+    Idempotent: re-ingestion is an upsert of the sheet, its records and its feed
+    events on their natural keys, and once a ballot's URL is current a rerun
+    downloads nothing for it.
+
+    ⚠ Needs the `votes/sources` route deployed. A dry run cannot read the stored
+    URLs and only reports what the listing would be compared against.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run)
+    report = RunReport(wahlperiode, "repair-vote-sources")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is None or not run.resolver.roster():
+            logger.error("No roster for WP%d — cannot repair vote sources", wahlperiode)
+            return report
+        _guard(
+            report,
+            "votes",
+            lambda: run.load_votes(report, incremental=True, stop_after_unchanged=None),
+        )
+    finally:
+        _finish(run, report, owned=owned)
+    return report
 
 
 def recompute_scores(
@@ -1555,6 +1842,9 @@ def _run_stages(run: Pipeline, report: RunReport, *, since: str | None, incremen
     _guard(report, "motions", lambda: run.load_motions(report, since=since))
     _guard(report, "speeches", lambda: run.load_speeches(report, since=since))
     _guard(report, "votes", lambda: run.load_votes(report, incremental=incremental))
+    # After the votes: the ballots it just wrote were given their outcome on
+    # the way in, so what is left is the stored ones DIP has caught up on since.
+    _guard(report, "vote-outcomes", lambda: run.patch_vote_outcomes(report))
     # After the votes, because it reads the ballots that stage writes, and
     # before the dissent roll-up, which reads votes through the index this fills.
     _guard(report, "vote-scope", lambda: run.backfill_vote_scope(report))
@@ -1654,8 +1944,36 @@ def _outside_period(ballot_date: date | None, window: tuple[date | None, date | 
     return bool(end and ballot_date > end)
 
 
+def _before_period(ballot_date: date | None, window: tuple[date | None, date | None]) -> bool:
+    """Whether a listed ballot is dated before the period began — False when unsure."""
+    start, _ = window
+    return bool(ballot_date and start and ballot_date < start)
+
+
 def _ballot_key(sheet: VoteSheet) -> str:
     return f"{sheet.wahlperiode}/{sheet.sitzungnr}/{sheet.abstimmnr}"
+
+
+@dataclass
+class _StoredVoteSources:
+    """A period's stored ballots, indexed both ways by the XLSX they came from."""
+
+    #: XLSX URL → `wp/sitzung/abstimmung`.
+    by_url: dict[str, str]
+    #: `wp/sitzung/abstimmung` → the stored URL, None for a sheet without one.
+    by_key: dict[str, str | None]
+
+    @classmethod
+    def from_rows(cls, wahlperiode: int, rows: Iterable[dict[str, Any]]) -> _StoredVoteSources:
+        by_url: dict[str, str] = {}
+        by_key: dict[str, str | None] = {}
+        for row in rows:
+            key = f"{wahlperiode}/{int(row['sitzungnr'])}/{int(row['abstimmnr'])}"
+            url = row.get("sourceUrl")
+            by_key[key] = url
+            if url:
+                by_url[url] = key
+        return cls(by_url=by_url, by_key=by_key)
 
 
 def _as_batch(response: dict[str, Any]) -> dict[str, Any]:
@@ -1672,5 +1990,6 @@ __all__ = [
     "backfill",
     "init",
     "recompute_scores",
+    "repair_vote_sources",
     "sync",
 ]
