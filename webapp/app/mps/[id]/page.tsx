@@ -5,7 +5,9 @@ import { MPProfileScope } from "@/components/mp-profile-scope"
 import { api } from "@/convex/_generated/api"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
-import { CURRENT_WAHLPERIODE, PERIOD_PARAM, parsePeriodParam } from "@/lib/period"
+import { pageMetadata } from "@/lib/page-metadata"
+import { partyLabel } from "@/lib/parties"
+import { CURRENT_WAHLPERIODE, PERIOD_PARAM, parsePeriodParam, periodLink } from "@/lib/period"
 
 /**
  * One MP's profile, in one Wahlperiode.
@@ -84,17 +86,25 @@ export async function generateMetadata({ params, searchParams }: Params): Promis
   // page that is already fetching the mandate. See the note on
   // `CURRENT_WAHLPERIODE` for why this caller is the one it exists for.
   const wahlperiode = periodFrom(query) ?? CURRENT_WAHLPERIODE
-  const mp = await fetchQuery(api.mps.getMP, {
-    internalId: decodeURIComponent(id),
-    wahlperiode,
-  })
+  const internalId = decodeURIComponent(id)
+  const mp = await fetchQuery(api.mps.getMP, { internalId, wahlperiode })
   // The MP's name is language-agnostic; only the not-found fallback needs a
   // locale. See app/layout.tsx for the cookie → header → German precedence.
   if (!mp) return { title: t("common.notFound", locale) }
-  return {
-    title: mp.name,
-    description: [mp.name, mp.fraktion, mp.constituency].filter(Boolean).join(" · "),
-  }
+  return pageMetadata({
+    // `?wp=` stays in the canonical only when it names a non-current mandate:
+    // `/mps/x?wp=19` is a different page from `/mps/x`, and `periodLink` is the
+    // one place that decides when the parameter is written.
+    path: periodLink(`/mps/${encodeURIComponent(internalId)}`, wahlperiode, CURRENT_WAHLPERIODE),
+    title: `${mp.name} (${partyLabel(mp.fraktion)})`,
+    description: t("mp.metaDescription", locale, {
+      name: mp.name,
+      party: partyLabel(mp.fraktion),
+      wahlperiode,
+      constituency: mp.constituency ?? t("mp.metaListSeat", locale),
+    }),
+    locale,
+  })
 }
 
 export default async function MPProfilePage({ params }: Params) {

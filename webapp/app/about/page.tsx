@@ -3,6 +3,7 @@ import { AboutPage } from "@/components/about-page"
 import { PageHeading } from "@/components/page-heading"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/about` — what the numbers on this site mean, in one place.
@@ -43,10 +44,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/about",
     title: t("about.title", locale),
     description: t("about.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function About() {

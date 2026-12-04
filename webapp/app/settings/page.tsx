@@ -3,6 +3,7 @@ import { SettingsPage } from "@/components/settings-page"
 import { CURRENT_WAHLPERIODE } from "@/lib/bundestag"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/settings` — the reader's own saved choices.
@@ -33,8 +34,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
   return {
-    title: t("settings.title", locale),
-    description: t("settings.subtitle", locale),
+    ...pageMetadata({
+      path: "/settings",
+      title: t("settings.title", locale),
+      description: t("settings.subtitle", locale),
+      locale,
+    }),
     robots: { index: false, follow: true },
   }
 }

@@ -6,6 +6,7 @@ import { Seating } from "@/components/seating"
 import { SyntheticSeatingNotice } from "@/components/seating-notice"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/seating` — the hemicycle, for the Wahlperiode `?wp=` names.
@@ -36,10 +37,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/seating",
     title: t("seating.title", locale),
     description: t("seating.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function SeatingPage() {

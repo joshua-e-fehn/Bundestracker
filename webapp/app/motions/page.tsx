@@ -5,6 +5,7 @@ import { PageHeading } from "@/components/page-heading"
 import { PeriodScope } from "@/components/period-scope"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
+import { pageMetadata } from "@/lib/page-metadata"
 
 /**
  * `/motions` — the procedures and printed papers of the Wahlperiode `?wp=` names.
@@ -34,10 +35,12 @@ import { resolveServerLocale } from "@/lib/i18n-server"
  */
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale()
-  return {
+  return pageMetadata({
+    path: "/motions",
     title: t("motions.title", locale),
     description: t("motions.subtitle", locale),
-  }
+    locale,
+  })
 }
 
 export default function MotionsPage() {
