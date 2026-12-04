@@ -248,14 +248,50 @@ export async function requireMandate(
 
 // --- ingestion ------------------------------------------------------------
 
-/** Upserts one mandate on `(internalId, wahlperiode)`. */
-async function upsertOne(ctx: MutationCtx, input: ObjectType<typeof mpInput>, now: number) {
+/**
+ * The roster upsert's arguments: `mpInput`, except that `dipPersonId` may be
+ * left out (ENG-334).
+ *
+ * The roster is not where the DIP crosswalk comes from — `linkDipPersonId` and
+ * the `link_dip_persons` stage are — so a roster post usually has nothing to
+ * say about it: stage 1 runs before the crosswalk resolves, and a roster post
+ * that skips that stage entirely (`scripts/run-enrichment.py`,
+ * `repair-vote-sources`) never holds one. Those posts used to send `null`,
+ * which this patch applied as an erasure: on 2026-07-31 it took every stored
+ * id in WP18, WP19 and WP20 to null, detaching thousands of motions and
+ * activities from their MPs.
+ *
+ * Only the argument is optional. The stored column stays `null | string`,
+ * because `listUnlinkedMPs` finds the unlinked rows with `.eq(…, null)` and an
+ * absent key would hide from it.
+ */
+export const mpUpsertInput = {
+  ...mpInput,
+  dipPersonId: v.optional(mpInput.dipPersonId),
+}
+
+/**
+ * Upserts one mandate on `(internalId, wahlperiode)`.
+ *
+ * `dipPersonId` is written only when the post carries an id. Absent or null
+ * leaves a stored id alone — null included, so a pipeline still running the
+ * pre-ENG-334 transform cannot erase it either — and a new row starts unlinked.
+ */
+async function upsertOne(ctx: MutationCtx, input: ObjectType<typeof mpUpsertInput>, now: number) {
   const existing = await findMandate(ctx, input.internalId, input.wahlperiode)
-  return await upsertRow(ctx, "mps", existing, input, now, { touchUpdatedAt: true })
+  const { dipPersonId, ...rest } = input
+  // On an existing row `upsertRow` patches exactly the keys present, so leaving
+  // the key out is what keeps the stored id; the cast is because its parameter
+  // is typed as a whole row.
+  const fields =
+    dipPersonId != null || !existing ? { ...rest, dipPersonId: dipPersonId ?? null } : rest
+  return await upsertRow(ctx, "mps", existing, fields as ObjectType<typeof mpInput>, now, {
+    touchUpdatedAt: true,
+  })
 }
 
 export const upsertMP = internalMutation({
-  args: mpInput,
+  args: mpUpsertInput,
   returns: v.object({ created: v.boolean() }),
   handler: async (ctx, args) => {
     const { created } = await upsertOne(ctx, args, Date.now())
@@ -271,7 +307,7 @@ export const upsertMP = internalMutation({
  * Convex's read and write limits, and the pipeline chunks to match.
  */
 export const upsertMPs = internalMutation({
-  args: { mps: v.array(v.object(mpInput)) },
+  args: { mps: v.array(v.object(mpUpsertInput)) },
   returns: v.object({ inserted: v.number(), updated: v.number() }),
   handler: async (ctx, args) => {
     assertBatchSize(args.mps.length, "MPs")
