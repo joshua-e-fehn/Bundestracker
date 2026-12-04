@@ -160,7 +160,9 @@ export function VoteList({ wahlperiode }: { wahlperiode: number }) {
               <SelectItem value={ANY}>{t("votes.allResults")}</SelectItem>
               {data?.results.map((entry) => (
                 <SelectItem key={entry.value} value={entry.value === "" ? PENDING : entry.value}>
-                  {entry.value === "" ? t("votes.outcome.pending") : entry.value} ({entry.count})
+                  {/* "" is overwhelmingly past ballots with no DIP outcome
+                    (ENG-303); "pending" claimed they were undecided. */}
+                  {`${entry.value === "" ? t("votes.outcome.unpublished") : entry.value} (${entry.count})`}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -286,12 +288,12 @@ export function VoteList({ wahlperiode }: { wahlperiode: number }) {
                           phone, so the outcome comes back under the title —
                           it is the one thing a list of votes must show. */}
                       <div className="mt-1 md:hidden">
-                        <VoteOutcomeBadge result={sheet.result} locale={locale} />
+                        <VoteOutcomeBadge result={sheet.result} date={sheet.date} locale={locale} />
                       </div>
                     </TableCell>
 
                     <TableCell className="hidden md:table-cell">
-                      <VoteOutcomeBadge result={sheet.result} locale={locale} />
+                      <VoteOutcomeBadge result={sheet.result} date={sheet.date} locale={locale} />
                     </TableCell>
 
                     <TableCell className="hidden sm:table-cell">

@@ -1,4 +1,6 @@
 import { type ObjectType, v } from "convex/values"
+// Relative, not "@/lib/...": convex/tsconfig.json defines no path aliases.
+import { sittingMandates } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import {
   internalMutation,
@@ -396,11 +398,9 @@ export const listPeriods = query({
          * named `mandates` and not `seats`: WP21 holds 635 mandate rows for
          * 630 statutory seats, and the two answer different questions. Seat
          * count comes from `stats.getChamberStats.mps.count` (the peak-
-         * concurrent derivation, see `peakConcurrentMandates` in
-         * convex/stats.ts); this is the row count, which is what
-         * `getFractionSizes` and `generateSeating` also use — a period
-         * selector card that summed to 630 while the group cards summed to
-         * 635 would be a UI that could not add up.
+         * concurrent derivation, see `sittingMandates` in lib/tenure.ts,
+         * which `getFractionSizes` and `generateSeating` also use); this is
+         * the row count, and the selector labels it "Mandate" accordingly.
          */
         mandates: v.number(),
         scored: v.boolean(),
@@ -633,7 +633,17 @@ export const getMPsWithScores = query({
  *
  * The one number §9 says *is* derivable about seating — "how many seats each
  * group holds" — as opposed to which seat a named MP occupies, which is not
- * published anywhere. convex/seating.ts builds its synthetic arc from this.
+ * published anywhere. convex/seating.ts builds its synthetic arc from the same
+ * rows.
+ *
+ * ## Seats, not mandate rows
+ *
+ * Counts `sittingMandates` (lib/tenure.ts): who holds a seat today, or for a
+ * closed period the chamber at its fullest. It used to count every mandate row,
+ * so a seat vacated and refilled mid-period counted twice and WP21's groups
+ * summed to 635 against the 630 `getChamberStats` reports — the dashboard
+ * printed both (ENG-305). Members who left stay on the roster; they are no
+ * longer counted as holding a seat.
  *
  * `.collect()` over one period is 630-odd rows, an order of magnitude inside
  * Convex's read limit, and there is no cheaper way to group without a counter
@@ -648,7 +658,7 @@ export const getFractionSizes = query({
       .withIndex("by_wahlperiode_and_fraktion", (q) => q.eq("wahlperiode", args.wahlperiode))
       .collect()
     const counts = new Map<string, number>()
-    for (const row of rows) {
+    for (const row of sittingMandates(rows)) {
       counts.set(row.fraktion, (counts.get(row.fraktion) ?? 0) + 1)
     }
     return [...counts.entries()]

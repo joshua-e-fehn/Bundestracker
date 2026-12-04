@@ -504,7 +504,7 @@ export function LatestVotes({
                   />
                 </div>
               </div>
-              <VoteOutcomeBadge result={sheet.result} locale={locale} />
+              <VoteOutcomeBadge result={sheet.result} date={sheet.date} locale={locale} />
             </Link>
           ))}
         </Card>

@@ -84,6 +84,22 @@ its own, so what CI checks and what you can run locally are the same list by
 construction. With no deploy key and no configured Convex URLs, that build is
 the Vercel *preview* build: every route compiled, nothing deployed.
 
+## Deploying
+
+Merging to `main` deploys nothing. Vercel has no Git link, and the Vercel build
+skips Convex. Production is released with one command, from a clean checkout of
+a merged commit:
+
+```bash
+scripts/deploy-prod.sh --dry-run   # gates + target check only
+scripts/deploy-prod.sh             # Convex, then Vercel, then verify and log
+```
+
+It stamps both halves with the commit (`/api/version` and the Convex query
+`meta:getVersion`) and records the frontend/backend/pipeline triple. For
+verification, partial releases and rollback, see
+[`docs/operations/release-and-rollback.md`](docs/operations/release-and-rollback.md).
+
 ## Auth
 
 Signing in is **optional**. Every page is browsable without an account: the

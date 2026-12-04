@@ -34,6 +34,13 @@ import { periodLink } from "@/lib/period"
 
 export type MPDoc = {
   internalId: string
+  /**
+   * The DIP `/person` id the name match linked to this mandate, or null.
+   * Optional here because the stubs in tests predate it; `getMP` always sends
+   * it. Read only to decide whether the score panel says its DIP-sourced
+   * figures may be incomplete — see `dipIdentityGap` in lib/scoring.ts.
+   */
+  dipPersonId?: string | null
   name: string
   fraktion: string
   party: string
@@ -229,7 +236,12 @@ export function MPProfile({
         </aside>
 
         <div className="flex flex-col gap-6">
-          <MPScorePanel mpInternalId={mp.internalId} wahlperiode={wahlperiode} current={current} />
+          <MPScorePanel
+            mpInternalId={mp.internalId}
+            dipPersonId={mp.dipPersonId}
+            wahlperiode={wahlperiode}
+            current={current}
+          />
 
           <Card>
             <CardHeader>

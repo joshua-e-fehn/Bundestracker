@@ -180,3 +180,36 @@ export function rescore(
   }
   return computeScore(inputs, weights)
 }
+
+/**
+ * The components fed only by DIP `/aktivitaet`, which reaches a mandate through
+ * `mps.dipPersonId` alone (pipeline `MPResolver.from_dip_person_id`). Speeches
+ * join on the Stammdaten id and votes on the printed name, so neither depends
+ * on the DIP crosswalk and neither belongs here.
+ */
+export const DIP_PERSON_COMPONENTS = [
+  "motions",
+  "questions",
+  "reports",
+  "billSponsorships",
+] as const satisfies readonly ScoreComponent[]
+
+/**
+ * Whether a mandate's DIP-sourced figures may be missing rather than zero.
+ *
+ * True only when *both* hold: no DIP person id is stored, and not one DIP
+ * record is attached. The column alone is not enough. Every roster re-post
+ * from a resolver that has not run the crosswalk writes `dipPersonId: null`,
+ * and in production that has blanked the column for whole closed periods
+ * whose activities were attached correctly at ingest (688 of 700 WP20
+ * mandates carry DIP records with a null id, measured 2026-12-04). A record
+ * attached to the mandate proves the crosswalk resolved it; only when there is
+ * none is "unlinked" a live explanation for the zeros.
+ */
+export function dipIdentityGap(
+  dipPersonId: string | null | undefined,
+  breakdown: ScoreBreakdown,
+): boolean {
+  if (dipPersonId) return false
+  return DIP_PERSON_COMPONENTS.every((component) => breakdown[component].raw === 0)
+}
