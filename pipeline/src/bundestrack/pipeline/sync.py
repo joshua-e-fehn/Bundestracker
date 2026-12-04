@@ -252,6 +252,14 @@ class Pipeline:
         #: ambiguous join is not a join, and a wrong `dipVorgangId` would
         #: attach a member's §31 declaration to a vote they did not cast it on.
         self._ambiguous_ballot_keys: set[transform.BallotKey] = set()
+        #: `(sitting, yes, no, abstain)` → what DIP says the chamber decided,
+        #: from the same walk and under the same rule as `_ballot_vorgaenge`:
+        #: a key that two batches disagree on lands in `_ambiguous_outcome_keys`
+        #: and never comes back. A key whose *procedure* is ambiguous carries no
+        #: outcome either — an outcome is only attached through an unambiguous
+        #: link. See `transform.ballot_outcome_index`.
+        self._ballot_outcomes: dict[transform.BallotKey, transform.BallotOutcome] = {}
+        self._ambiguous_outcome_keys: set[transform.BallotKey] = set()
 
     def close(self) -> None:
         for client in (
@@ -651,6 +659,29 @@ class Pipeline:
                     continue
                 self._ballot_vorgaenge[key] = vorgang_id
 
+            for key, outcome in transform.ballot_outcome_index(batch).items():
+                if key in self._ambiguous_outcome_keys:
+                    continue
+                existing_outcome = self._ballot_outcomes.get(key)
+                if existing_outcome is not None and existing_outcome != outcome:
+                    logger.warning(
+                        "Ballot key %s carries outcomes %r and %r across batches — "
+                        "dropping the outcome",
+                        key,
+                        existing_outcome.result,
+                        outcome.result,
+                    )
+                    self._ballot_outcomes.pop(key, None)
+                    self._ambiguous_outcome_keys.add(key)
+                    continue
+                self._ballot_outcomes[key] = outcome
+
+        # An outcome rides the procedure link: a key whose procedure turned out
+        # ambiguous (in any batch, including one after the outcome arrived)
+        # names no single decision, so it has no outcome to show.
+        for key in self._ambiguous_ballot_keys:
+            self._ballot_outcomes.pop(key, None)
+
         stage.result = result
         stage.notes.append(
             f"{positions} procedure steps scanned. A referral is a fact about a bill, not "
@@ -1013,6 +1044,10 @@ class Pipeline:
                         # under a different sitting or tally — both mean "no
                         # procedure", which is what the column stores.
                         dip_vorgang_id=self._ballot_vorgaenge.get(transform.ballot_key(sheet)),
+                        # The outcome, from the same join. None — and so no
+                        # `result` in the payload at all — when unresolved,
+                        # which keeps whatever an earlier run stored.
+                        outcome=self.ballot_outcome(sheet),
                     )
                 )
             )
@@ -1025,6 +1060,104 @@ class Pipeline:
                 transform.vote_event_payloads(sheet, resolver, title=title)
             )
         )
+
+    def ballot_outcome(self, sheet: VoteSheet) -> transform.BallotOutcome | None:
+        """This run's DIP outcome for one parsed ballot, or None if unresolved."""
+        return self._ballot_outcomes.get(transform.ballot_key(sheet))
+
+    # -- stage 8a: late outcomes on already-stored ballots ------------------
+
+    def patch_vote_outcomes(self, report: RunReport, *, max_pages: int = 200) -> dict[str, int]:
+        """Attach DIP outcomes to stored ballots that still have none (ENG-303).
+
+        `load_votes` only writes the ballots it downloads, and an incremental
+        sync stops at the first one already stored — so a ballot ingested
+        before DIP published its `beschlusstenor` would keep an empty result
+        forever. This pages the period's result-less ballots out of Convex
+        (`votes/missing-result`) and joins them against the outcomes the
+        referral stage collected in *this* run. A key the run did not see is
+        simply not patched.
+
+        Never writes an empty value and never rewrites a stored one: Convex
+        reports a differing stored tenor as a conflict and leaves it
+        (`backfillVoteSheetResult`). A ballot whose stored procedure disagrees
+        with the procedure this run's walk resolved for the same key is skipped
+        here too — the tally collided with some other decision, and attaching
+        that decision's outcome would be a guess.
+        """
+        stage = report.stage("vote-outcomes")
+        totals = {
+            "sheets_scanned": 0,
+            "patches_sent": 0,
+            "patched": 0,
+            "unchanged": 0,
+            "conflicts": 0,
+            "unknown": 0,
+        }
+        if not self._ballot_outcomes:
+            stage.notes.append("No DIP outcomes collected this run — nothing to attach")
+            return totals
+
+        cursor: dict[str, int] | None = None
+        for _ in range(max_pages):
+            response = self.loader.missing_vote_result(self.wahlperiode, cursor)
+            sheets = response.get("sheets", [])
+            totals["sheets_scanned"] += len(sheets)
+
+            patches = []
+            for sheet in sheets:
+                key = (
+                    int(sheet["sitzungnr"]),
+                    int(sheet["yesCount"]),
+                    int(sheet["noCount"]),
+                    int(sheet["abstainCount"]),
+                )
+                outcome = self._ballot_outcomes.get(key)
+                if outcome is None:
+                    continue
+                stored = sheet.get("dipVorgangId")
+                if stored is not None and stored != self._ballot_vorgaenge.get(key):
+                    logger.warning(
+                        "Ballot %s/%s is linked to procedure %s but its tally resolves "
+                        "to %s — not attaching an outcome",
+                        sheet["sitzungnr"],
+                        sheet["abstimmnr"],
+                        stored,
+                        self._ballot_vorgaenge.get(key),
+                    )
+                    continue
+                patches.append(
+                    {
+                        "sitzungnr": sheet["sitzungnr"],
+                        "abstimmnr": sheet["abstimmnr"],
+                        "result": outcome.result,
+                        "resultNote": outcome.note,
+                    }
+                )
+
+            if patches:
+                totals["patches_sent"] += len(patches)
+                result = self.loader.patch_vote_result(self.wahlperiode, patches)
+                for name in ("patched", "unchanged", "conflicts", "unknown"):
+                    totals[name] += result[name]
+
+            if response.get("done"):
+                break
+            cursor = response.get("nextCursor")
+            if cursor is None:
+                break
+        else:
+            logger.warning(
+                "Reached the %d-page ceiling attaching outcomes for WP%d",
+                max_pages,
+                self.wahlperiode,
+            )
+
+        stage.notes.append(
+            f"{totals['sheets_scanned']} result-less ballots scanned, "
+            f"{totals['patched']} given their DIP outcome, {totals['conflicts']} conflicts"
+        )
+        return totals
 
     # -- stage 8b: the vote-record scope migration -------------------------
 
@@ -1295,7 +1428,12 @@ def backfill_vote_vorgang(
     pipeline: Pipeline | None = None,
     max_pages: int = 200,
 ) -> dict[str, int]:
-    """Patch late `dipVorgangId` links onto already-ingested ballots (L3).
+    """Patch late `dipVorgangId` links and outcomes onto stored ballots (L3, ENG-303).
+
+    The outcome half (`Pipeline.patch_vote_outcomes`) reuses the same referral
+    walk and reports under `outcomes_*` keys: a ballot whose `result` is still
+    empty gets DIP's `beschlusstenor` if — and only if — its `(sitting, tally)`
+    resolved unambiguously.
 
     A bounded, idempotent alternative to `--full` backfill for the one class of
     miss that `sync` cannot repair on its own: a ballot ingested *before* its
@@ -1432,6 +1570,12 @@ def backfill_vote_vorgang(
                 max_pages,
                 wahlperiode,
             )
+
+        # The outcomes ride the same walk (ENG-303), and go second so the
+        # procedure links just patched are what the outcome pass checks against.
+        outcomes = run.patch_vote_outcomes(report, max_pages=max_pages)
+        for key, value in outcomes.items():
+            totals[f"outcomes_{key}"] = value
     finally:
         # Restore the referral mark to what the daily sync had before this
         # ran. The referral rows we just re-read have already been upserted
@@ -1528,6 +1672,9 @@ def _run_stages(run: Pipeline, report: RunReport, *, since: str | None, incremen
     _guard(report, "motions", lambda: run.load_motions(report, since=since))
     _guard(report, "speeches", lambda: run.load_speeches(report, since=since))
     _guard(report, "votes", lambda: run.load_votes(report, incremental=incremental))
+    # After the votes: the ballots it just wrote were given their outcome on
+    # the way in, so what is left is the stored ones DIP has caught up on since.
+    _guard(report, "vote-outcomes", lambda: run.patch_vote_outcomes(report))
     # After the votes, because it reads the ballots that stage writes, and
     # before the dissent roll-up, which reads votes through the index this fills.
     _guard(report, "vote-scope", lambda: run.backfill_vote_scope(report))
