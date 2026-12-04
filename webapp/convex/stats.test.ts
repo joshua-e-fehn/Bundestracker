@@ -104,20 +104,11 @@ describe("peakConcurrentMandates", () => {
  *
  * `getChamberStats.mps.count` returns *seats* (the peak-concurrent number
  * derived by `peakConcurrentMandates`), which is what the Bundestag itself
- * publishes as chamber size. `getFractionSizes` (convex/mps.ts:598-614) and
- * `listPeriods[i].mandates` (convex/mps.ts:381-386) return *mandate rows*,
- * because a per-group card that summed to 630 while `getFractionSizes` said
- * 635 would be a UI that could not add up. `generateSeating` (convex/
- * seating.ts:114-149) also seats mandate rows — every mandate row gets an
- * arc, mid-period replacement or not — because a hemicycle whose card
- * counts (635) did not match the arcs (630) is a bigger inconsistency than
- * either number alone.
- *
- * The three-way disagreement is intentional, and cases where a future
- * caller might reach for one number when they meant the other are
- * documented at the site of the divergence: convex/stats.ts:135-138 warns
- * that `getFractionSizes` may sum to 635 where `countMPs` says 630, and the
- * seating.ts header discusses the arc's cardinality. This test is the
+ * publishes as chamber size. Since ENG-305 `getFractionSizes` and
+ * `generateSeating` count the same seats (`sittingMandates`, lib/tenure.ts),
+ * so the arc, its legend and the headline agree. Only
+ * `listPeriods[i].mandates` still returns *mandate rows*, and the period
+ * selector labels it "Mandate" accordingly. This test is the
  * mechanical guard on the arithmetic — the derivation both numbers depend
  * on is `peakConcurrentMandates`, so the seat count of a real WP21-shaped
  * fixture must equal statutory chamber size and the row count must equal
@@ -170,13 +161,9 @@ describe("seats vs mandate rows: the two counts of one chamber", () => {
     expect(rows.length).toBeGreaterThanOrEqual(peakConcurrentMandates(rows))
   })
 
-  test("summing per-group figures may exceed the seat count — that is the point of two numbers", () => {
-    // The specific hazard convex/stats.ts:135-138 warns about: a caller
-    // that reaches for `getFractionSizes` (mandate rows, grouped) to
-    // build a chamber total would get 635 for WP21 where the site says
-    // 630. Both are correct answers to different questions, and this test
-    // stops a "let's just sum getFractionSizes" simplification landing
-    // with a green run.
+  test("summing mandate rows per group would exceed the seat count", () => {
+    // Why the group counts go through `sittingMandates` rather than a plain
+    // row count: summing rows per group reports a handed-over seat twice.
     //
     // Fixture: one 'group' of 3 mandates where one seat was handed over
     // mid-period. Row-count = 3, peak-concurrent = 2. Summing group
@@ -186,7 +173,7 @@ describe("seats vs mandate rows: the two counts of one chamber", () => {
       mandate("2023-07-01", "2025-03-25"),
       mandate("2021-10-26", "2025-03-25"),
     ]
-    const groupMandateRows = group.length // what getFractionSizes reports
+    const groupMandateRows = group.length // what getFractionSizes reported before ENG-305
     const groupSeats = peakConcurrentMandates(group) // what a seat total should say
     expect(groupMandateRows).toBe(3)
     expect(groupSeats).toBe(2)
@@ -210,9 +197,8 @@ describe("seats vs mandate rows: the two counts of one chamber", () => {
  * These three tests exercise the actual caller handlers over a
  * WP21-shaped mandate fixture (5 same-day successions on a 630-seat
  * chamber = 635 rows, 630 seats) so a refactor that swaps the source in
- * `countMPs` or that reroutes `getFractionSizes` /
- * `listPeriods[].mandates` through `peakConcurrentMandates` fails at the
- * query boundary. `getChamberStats`'s tally over `activityScores`
+ * `countMPs`, or that takes `getFractionSizes` back to raw rows, fails at
+ * the query boundary. `getChamberStats`'s tally over `activityScores`
  * (speeches, motions, questions, namedVotes) is not the subject here; the
  * fixture holds empty rows for those tables and the counts read as zero,
  * which is fine — the assertion is on `.mps.count` alone.
@@ -285,31 +271,49 @@ describe("chamber-count queries preserve their own semantics", () => {
     expect(stats.empty).toBe(false)
   })
 
-  test("getFractionSizes preserves mandate-row counts, not seat counts", async () => {
-    // The sibling assertion: `getFractionSizes` counts *rows* per group,
-    // and the sum is deliberately allowed to exceed
-    // `getChamberStats.mps.count` because the two answer different
-    // questions. A refactor that reached for `peakConcurrentMandates`
-    // inside `getFractionSizes` would silently move it to the seat side,
-    // and the home page's per-group cards would then disagree with the
-    // seating arc (which walks every mandate row).
+  test("getFractionSizes counts occupied seats, so it sums to getChamberStats (ENG-305)", async () => {
+    // The dashboard bug: the seating card summed these groups to 635 while
+    // the stat card beside it said 630. Both now come from
+    // `sittingMandates`, so a refactor back to counting every row fails here.
     const mps = wp21Roster()
     const rows = await handlerOf<{ wahlperiode: number }, Array<{ fraktion: string; count: number }>>(
       getFractionSizes,
     )(ctx({ mps }), { wahlperiode: 21 })
     const total = rows.reduce((sum, row) => sum + row.count, 0)
-    // 635 mandate rows, not 630 seats. The row count is the contract; a
-    // per-group card that reported 630 would leave the 5 mid-period
-    // replacements invisible.
-    expect(total).toBe(635)
+    expect(total).toBe(630)
+
+    const stats = await handlerOf<{ wahlperiode: number }, { mps: { count: number } }>(getChamberStats)(
+      ctx({ mps, voteSheets: [], motions: [], questions: [], activityScores: [] }),
+      { wahlperiode: 21 },
+    )
+    expect(total).toBe(stats.mps.count)
+    // The departed SPD members are out of the group count; their successors
+    // are in: 313 of the 625 opened rows are SPD, plus the 5 successors.
+    expect(rows.find((row) => row.fraktion === "SPD")?.count).toBe(318)
+  })
+
+  test("getFractionSizes over a closed period counts the chamber at its fullest", async () => {
+    // A closed period has no open mandate, so "who sits today" is nobody; the
+    // groups must then sum to the peak, not to 0 and not to the row count.
+    const rows = [
+      { _id: "a", wahlperiode: 20, fraktion: "SPD", datesInOffice: { start: "2021-10-26", end: "2025-03-25" } },
+      { _id: "b", wahlperiode: 20, fraktion: "CDU/CSU", datesInOffice: { start: "2021-10-26", end: "2023-06-30" } },
+      { _id: "c", wahlperiode: 20, fraktion: "CDU/CSU", datesInOffice: { start: "2023-07-01", end: "2025-03-25" } },
+    ]
+    const sizes = await handlerOf<{ wahlperiode: number }, Array<{ fraktion: string; count: number }>>(
+      getFractionSizes,
+    )(ctx({ mps: rows }), { wahlperiode: 20 })
+    expect(sizes).toEqual([
+      { fraktion: "SPD", count: 1 },
+      { fraktion: "CDU/CSU", count: 1 },
+    ])
   })
 
   test("listPeriods[].mandates preserves mandate-row counts, not seat counts", async () => {
-    // The third caller in the seat-vs-row triangle. The period selector
-    // shows `{count} Mandate` per period — deliberately labelled "Mandate"
-    // rather than "Sitze" — and a refactor that fed the same
-    // `peakConcurrentMandates` output would make the selector's number
-    // silently disagree with the seating arc it links to.
+    // The one caller that still counts rows. The period selector shows
+    // `{count} Mandate` per period — deliberately labelled "Mandate" rather
+    // than "Sitze" — because it answers "how many people served", not "how
+    // many seats".
     const mps = wp21Roster()
     const result = await handlerOf<
       Record<string, never>,
@@ -317,7 +321,7 @@ describe("chamber-count queries preserve their own semantics", () => {
     >(listPeriods)(ctx({ mps, activityScores: [] }), {})
     expect(result.periods).toHaveLength(1)
     expect(result.periods[0].wahlperiode).toBe(21)
-    // 635, not 630. Same contract as getFractionSizes.
+    // 635, not 630: every mandate, departed members included.
     expect(result.periods[0].mandates).toBe(635)
     expect(result.current).toBe(21)
   })

@@ -29,6 +29,12 @@ export const BUNDESTAG_OPEN_DATA_URL = "https://www.bundestag.de/services/openda
  * API the pipeline reads. */
 export const DIP_URL = "https://dip.bundestag.de"
 
+/** The terms MP portraits are used under. §4 sets the credit format that
+ * `portraitCredit` in lib/bundestag.ts follows; /about links here from its
+ * source list. */
+export const BUNDESTAG_PICTURE_TERMS_URL =
+  "https://bilddatenbank.bundestag.de/site/nutzungsbedingungen"
+
 /**
  * The Bundestag's own directory of members — the page every biography page and
  * every contact form hangs off.

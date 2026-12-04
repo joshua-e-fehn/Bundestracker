@@ -1,6 +1,7 @@
 import { type ObjectType, v } from "convex/values"
 // Relative, not "@/lib/...": convex/tsconfig.json defines no path aliases.
 import { layoutHemicycle, seatingRank } from "../lib/seating"
+import { sittingMandates } from "../lib/tenure"
 import { internalMutation, type MutationCtx, query } from "./_generated/server"
 import { assertBatchSize, emptyBatchResult, recordBatch, upsertRow, withId } from "./lib/ingest"
 import { findMandate, photoFields, requireMandate } from "./mps"
@@ -108,36 +109,31 @@ export const upsertSeatingAssignments = internalMutation({
  * surname — arbitrary, as §9 requires it to be, but stable and inspectable,
  * which "arbitrary" alone would not be.
  *
- * ## Seats the arc holds are mandate rows, not statutory seats
+ * ## The arc holds seats, not mandate rows
  *
- * The arc's cardinality is `|mandate rows|`, not `getChamberStats.mps.count`.
- * A mid-period seat vacated and refilled generates *two* mandate rows and
- * *one* statutory seat: the arc gets two arcs for it (the front-office
- * departure and the back-office replacement, both with datesInOffice), while
- * `peakConcurrentMandates` in convex/stats.ts:169 — the canonical seat-count
- * derivation — reports one. WP21 sits 630 statutorily and generates ~635
- * arcs; the divergence is disclosed in-UI by
- * `protokoll.chapter1MandateNote` on components/home-protokoll/
- * chapter-chamber.tsx, and the honest number for chamber-size questions is
- * always `peakConcurrentMandates`.
+ * Only `sittingMandates` (lib/tenure.ts) are seated: who holds a seat today,
+ * or for a closed period the chamber at its fullest — the same rows
+ * `getFractionSizes` and `getChamberStats` count, so the arc, its legend and
+ * the headline figure agree. It used to seat every mandate row, so WP21's arc
+ * had 635 seats for a 630-seat chamber: a member who left and their successor
+ * each got one (ENG-305).
  *
- * **Do not** substitute `getChamberStats.mps.count` for `ordered.length`
- * below — that would drop the replacement arcs, and `getSeatingWithMPs`'s
- * tooltip would then miss every mid-period succession's replacement row.
- * The two counts answer different questions; this function needs the row
- * count, not the seat count. See convex/stats.test.ts's "seats vs mandate
- * rows" suite for the pinning arithmetic.
+ * A mandate that no longer sits loses its assignment here, on regeneration.
+ * Without the delete, a departed member's row would survive from an earlier run
+ * and `getSeatingWithMPs` would return 631 seats, two of them on one
+ * `(row, column)`. Their profile and record are untouched — only the dot goes.
  */
 export const generateSeating = internalMutation({
   args: { wahlperiode: v.number() },
-  returns: v.object({ seated: v.number(), rows: v.number() }),
+  returns: v.object({ seated: v.number(), rows: v.number(), removed: v.number() }),
   handler: async (ctx, args) => {
     const roster = await ctx.db
       .query("mps")
       .withIndex("by_wahlperiode_and_fraktion", (q) => q.eq("wahlperiode", args.wahlperiode))
       .collect()
 
-    const ordered = [...roster].sort(
+    const sitting = sittingMandates(roster)
+    const ordered = [...sitting].sort(
       (a, b) =>
         seatingRank(a.fraktion) - seatingRank(b.fraktion) ||
         // Two spellings folding to the same party keep a stable order between
@@ -165,7 +161,20 @@ export const generateSeating = internalMutation({
         now,
       )
     }
-    return { seated: ordered.length, rows }
+
+    // Drop the dots of mandates that no longer hold a seat — see the header.
+    const seated = new Set(ordered.map((mp) => mp.internalId))
+    let removed = 0
+    const existing = await ctx.db
+      .query("seatingAssignments")
+      .withIndex("by_wahlperiode_and_faction", (q) => q.eq("wahlperiode", args.wahlperiode))
+      .collect()
+    for (const seat of existing) {
+      if (seated.has(seat.mpInternalId)) continue
+      await ctx.db.delete(seat._id)
+      removed += 1
+    }
+    return { seated: ordered.length, rows, removed }
   },
 })
 

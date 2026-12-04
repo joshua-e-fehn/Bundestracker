@@ -158,7 +158,10 @@ def backfill(ctx: click.Context, electoral_period: int) -> None:
 )
 @click.pass_context
 def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
-    """Patch late ballot → Vorgang links without re-ingesting the ballots.
+    """Patch late ballot → Vorgang links and outcomes without re-ingesting.
+
+    Also fills `voteSheets.result` (DIP's `beschlusstenor`) on ballots stored
+    with an empty one, from the same walk, under the same no-guess rule.
 
     Bounded and idempotent: it walks the referrals for the period once, then
     pages through voteSheets missing a procedure and patches only those the
@@ -188,6 +191,14 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
         f"({totals['patched']} patched, {totals['unchanged']} already correct, "
         f"{totals['conflicts']} conflicts, {totals['unknown']} unknown)."
     )
+    if "outcomes_sheets_scanned" in totals:
+        click.echo(
+            f"WP{electoral_period}: scanned {totals['outcomes_sheets_scanned']} ballots "
+            f"with no outcome, sent {totals['outcomes_patches_sent']} "
+            f"({totals['outcomes_patched']} given their DIP outcome, "
+            f"{totals['outcomes_unchanged']} already correct, "
+            f"{totals['outcomes_conflicts']} conflicts, {totals['outcomes_unknown']} unknown)."
+        )
     if totals["conflicts"]:
         # A row that already carried a *different* Vorgang than the referral
         # walk now names is a real disagreement, and this route deliberately
@@ -220,9 +231,7 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
     help="Recompute every month of the period. What a backfill needs.",
 )
 @click.pass_context
-def scores(
-    ctx: click.Context, electoral_period: int, month: str | None, all_months: bool
-) -> None:
+def scores(ctx: click.Context, electoral_period: int, month: str | None, all_months: bool) -> None:
     """Recompute activity scores now, rather than at the nightly cron.
 
     The scoring runs in Convex over rows already stored, so this triggers and
