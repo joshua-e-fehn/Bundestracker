@@ -315,9 +315,9 @@ function sitsOn(row: Spanned, day: string): boolean {
  *
  * An open `end` means still serving (convex/schema.ts), so the chamber is the
  * open mandates. Members who left mid-period — the predecessor of every
- * successor — are excluded here and nowhere else: their rows stay on the
- * roster (`/mps`, profiles, rankings), because their record is real even though
- * their seat is now someone else's. A missing `datesInOffice` counts as
+ * successor — are excluded from the seats and, through `rankedMandates`, from
+ * the rankings; their rows stay on the roster (`/mps`, profiles), because their
+ * record is real even though their seat is now someone else's. A missing `datesInOffice` counts as
  * serving: the span is unknown rather than closed, and dropping those would
  * under-report the chamber on a partial ingest.
  *
@@ -333,8 +333,104 @@ function sitsOn(row: Spanned, day: string): boolean {
  * most were (`peakSitting`). For the live period both rules give `635 − 5`.
  */
 export function sittingMandates<Row extends Spanned>(rows: readonly Row[]): Row[] {
-  const open = rows.filter((row) => row.datesInOffice?.end == null)
+  const open = rows.filter(isOpen)
   return open.length > 0 ? open : peakSitting(rows)
+}
+
+/** An open mandate — still serving, or a span that is unknown rather than
+ * closed. Who `sittingMandates` seats. */
+function isOpen(row: Spanned): boolean {
+  return row.datesInOffice?.end == null
+}
+
+/**
+ * Whether a period is still running: at least one mandate is *known* to be
+ * open — a recorded span with no end.
+ *
+ * ⚠ Stricter than `isOpen`, deliberately. An unknown span counts as serving for
+ * a seat count (so a partial ingest does not under-report the chamber), but it
+ * says nothing about whether the period is over. Were it enough, one WP20 row
+ * the pipeline wrote without a start date (`datesInOffice: None`,
+ * pipeline/…/transform.py) would make the whole closed period "running", and
+ * `rankedMandates` would rank that one row and call the other 699 departed.
+ *
+ * The one answer to "is this period running" for the rankings, the group means
+ * and the roster's status filter — exported so the browser does not restate it.
+ */
+export function periodRunning(rows: readonly Spanned[]): boolean {
+  return rows.some((row) => row.datesInOffice != null && row.datesInOffice.end === null)
+}
+
+/**
+ * The mandates a period's rankings compare — every leaderboard of totals, the
+ * home page's two boards, and the per-Fraktion means.
+ *
+ * ## While a period runs: the sitting members, by `sittingMandates`
+ *
+ * A total is a fair comparison only between members who are still adding to
+ * it. A member who left mid-period stopped accumulating on the day they left,
+ * so ranked against colleagues who kept going they sink to the bottom and read
+ * as inactive. Measured on prod WP21 before this rule: Henning Otte (2.4 months,
+ * then Wehrbeauftragter) ranked 634 of 635 by total score, Baerbock 629,
+ * Foullong 631, Habeck 628, Träger 602.
+ *
+ * So a running period ranks exactly the members `sittingMandates` seats —
+ * deliberately the same rule, not a second one, so "630 Sitze" on the
+ * dashboard and "630 ranked" on /rankings are the same 630 people. The departed
+ * keep their profile, their record and their place in the roster; they are
+ * only not *compared*.
+ *
+ * ## Once it has ended: every mandate
+ *
+ * ⚠ **Not `sittingMandates` there.** A closed period has no open mandate, so
+ * that function falls back to `peakSitting` — the chamber on its fullest day.
+ * That is the right answer for a seat count and the wrong one for a ranking: it
+ * would silently drop every successor sworn in after that day (33 of WP19's 700,
+ * 27 of WP20's) from every board of a period that is over and that they served
+ * in. A closed period's boards therefore rank all of its mandates, exactly as
+ * they did before this rule, and the bottom of those boards is still guarded by
+ * `hasFullDataBasis`, which withholds partial mandates.
+ *
+ * Every row is returned for a closed period and the open subset for a running
+ * one, so the result is never empty for a non-empty roster — the failure mode
+ * `sittingMandates`' own header warns about. Whether the period is running is
+ * `periodRunning`, which an unknown span cannot tip.
+ *
+ * `month` narrows a running period to the members still in office at the end
+ * of that month — see the body.
+ */
+export function rankedMandates<Row extends Spanned>(
+  rows: readonly Row[],
+  month: { from: string; to: string } | null = null,
+): Row[] {
+  if (!periodRunning(rows)) return [...rows]
+  if (month === null) return sittingMandates(rows)
+  // A month board asks who was compared *that month*, not who sits today: a
+  // member who left in August served all of May, and dropping them from May's
+  // board would be the bug inverted. So a departure counts against a month
+  // only once it is on or before the month's last day — ends are exclusive,
+  // as in `sitsOn`, so a member whose mandate ended on the 30th of June did
+  // not sit through June. With no month this is exactly `sittingMandates`.
+  //
+  // The other edge: a successor sworn in after the month ended had not entered
+  // office yet, so an open mandate alone does not make them comparable for it.
+  // An unknown span still counts, as everywhere in this file.
+  return rows.filter((row) => {
+    const span = row.datesInOffice
+    if (span == null) return true
+    if (span.start > month.to) return false
+    return span.end === null || span.end > month.to
+  })
+}
+
+/** `rankedMandates`, as the set of `internalId`s a query filters score rows
+ * by. One helper so the boards, the home query and the group means cannot
+ * build the set three slightly different ways. */
+export function rankedMandateIds<Row extends Spanned & { internalId: string }>(
+  rows: readonly Row[],
+  month: { from: string; to: string } | null = null,
+): Set<string> {
+  return new Set(rankedMandates(rows, month).map((row) => row.internalId))
 }
 
 /**
@@ -360,4 +456,22 @@ export function peakSitting<Row extends Spanned>(rows: readonly Row[]): Row[] {
     if (sitting.length >= best.length) best = sitting
   }
   return best
+}
+
+/**
+ * The day a member left, if they left during a period that is still running —
+ * the members `rankedMandates` leaves out, named one at a time.
+ *
+ * `running` is the caller's, because one mandate row cannot tell whether its
+ * period is over: every WP20 row carries an end date, and none of those members
+ * "left" in the sense this means. Where the roster is at hand it is
+ * `periodRunning(roster)`; a profile, which holds one row, passes
+ * `isCurrentPeriod` from lib/period.ts.
+ *
+ * Null for a sitting member, for any member of a closed period, and for an
+ * unknown span — unknown is not departed, the rule `sittingMandates` applies.
+ */
+export function departedOn(span: MandateSpan, running: boolean): string | null {
+  if (!running || !span) return null
+  return span.end
 }

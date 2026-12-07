@@ -16,7 +16,8 @@ import { formatDate } from "@/lib/bundestag"
 import { CONTACT_ANCHOR, type ContactBlock, contactChannels, hostOf } from "@/lib/contact"
 import type { Locale } from "@/lib/i18n"
 import { BUNDESTAG_MPS_URL, BUNDESTAG_SWITCHBOARD, BUNDESTAG_SWITCHBOARD_TEL } from "@/lib/links"
-import { periodLink } from "@/lib/period"
+import { isCurrentPeriod, periodLink } from "@/lib/period"
+import { departedOn } from "@/lib/tenure"
 
 /**
  * The profile: who this MP is, what they have done, and how it was scored.
@@ -126,6 +127,15 @@ export function MPProfile({
   current?: number | null
 }) {
   const { t, locale } = useLocale()
+  // Left during the period that is still running, so on no board and in no
+  // group mean of it (`rankedMandates` in lib/tenure.ts). Only once the
+  // current period is known: `isCurrentPeriod` reads "unknown" as current, and
+  // for a WP20 mandate — every one of which has an end date — that would label
+  // the whole closed chamber "departed" for the frame before it resolves.
+  const leftOn = departedOn(
+    mp.datesInOffice,
+    typeof current === "number" && isCurrentPeriod(wahlperiode, current),
+  )
 
   return (
     <div className="flex flex-col gap-6">
@@ -173,6 +183,20 @@ export function MPProfile({
                   {mp.constituency ?? t("mps.listMandate")}
                 </span>
               </div>
+              {/* In the identity card, under the name, because it qualifies
+                  every figure on the page: the score opposite covers only the
+                  time until this member left, and the page shows no rank for
+                  this period because no board of it compares them. */}
+              {leftOn !== null && (
+                <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/40 px-3 py-2 text-left">
+                  <span className="font-medium text-sm">
+                    {t("mp.departedOn", { date: formatDate(leftOn, locale) })}
+                  </span>
+                  <span className="text-muted-foreground text-xs leading-relaxed">
+                    {t("mp.departedNote")}
+                  </span>
+                </div>
+              )}
               {/* Printed rather than left to the portrait's `title`, because
                   here the photograph is the subject of the page rather than a
                   label on a row — and displaying the credit is the condition on

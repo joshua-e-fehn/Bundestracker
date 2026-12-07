@@ -2,12 +2,15 @@ import { describe, expect, test } from "bun:test"
 import {
   coversWindow,
   DAYS_PER_MONTH,
+  departedOn,
   fullDataBasis,
   hasDipIdentity,
   hasFullDataBasis,
   MIN_TENURE_DAYS,
   normalisedScore,
   peakSitting,
+  periodRunning,
+  rankedMandates,
   scoringWindow,
   sittingMandates,
   tenureDays,
@@ -330,5 +333,134 @@ describe("peakSitting", () => {
 
   test("no spans at all returns every row", () => {
     expect(peakSitting([{ id: "x", datesInOffice: null }])).toHaveLength(1)
+  })
+})
+
+/**
+ * Who a period's rankings compare. A member who left a running period stopped
+ * accumulating on the day they left, and ranking their total against the
+ * sitting chamber put Otte (2.4 months) at 634 of 635 on prod WP21.
+ */
+describe("rankedMandates", () => {
+  const span = (id: string, start: string, end: string | null) => ({
+    id,
+    datesInOffice: { start, end },
+  })
+  const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort()
+
+  test("a running period compares the sitting members only", () => {
+    const rows = [
+      span("stays", "2025-03-25", null),
+      span("otte", "2025-03-25", "2025-06-05"),
+      span("baerbock", "2025-03-25", "2025-06-30"),
+      span("successor", "2025-06-06", null),
+    ]
+    expect(ids(rankedMandates(rows))).toEqual(["stays", "successor"])
+  })
+
+  test("in a running period it is exactly the sitting chamber — one rule, not two", () => {
+    const rows = [
+      ...Array.from({ length: 625 }, (_, i) => span(`open-${i}`, "2025-03-25", null)),
+      ...Array.from({ length: 5 }, (_, i) => span(`left-${i}`, "2025-03-25", "2026-01-31")),
+      ...Array.from({ length: 5 }, (_, i) => span(`new-${i}`, "2026-02-01", null)),
+    ]
+    expect(rankedMandates(rows)).toEqual(sittingMandates(rows))
+    expect(rankedMandates(rows)).toHaveLength(630)
+  })
+
+  test("a closed period compares every mandate, successors included", () => {
+    // `sittingMandates` would answer with the chamber at its fullest — here
+    // `a` and `b` — and drop `b2`, who served the second half of the period.
+    // A ranking of a finished period must not lose its successors.
+    const rows = [
+      span("a", "2021-10-26", "2025-03-25"),
+      span("b", "2021-10-26", "2023-06-30"),
+      span("b2", "2023-07-01", "2025-03-25"),
+    ]
+    expect(sittingMandates(rows)).toHaveLength(2)
+    expect(ids(rankedMandates(rows))).toEqual(["a", "b", "b2"])
+  })
+
+  test("is never empty for a non-empty roster", () => {
+    const closed = [span("a", "2017-10-24", "2021-10-26")]
+    expect(rankedMandates(closed)).toHaveLength(1)
+    const unknown = [{ id: "x", datesInOffice: null }]
+    expect(rankedMandates(unknown)).toHaveLength(1)
+  })
+
+  test("an unknown span counts as sitting in a running period, as it does for the seats", () => {
+    const rows = [
+      { id: "unknown", datesInOffice: null },
+      span("stays", "2025-03-25", null),
+      span("left", "2025-03-25", "2025-06-30"),
+    ]
+    expect(ids(rankedMandates(rows))).toEqual(["stays", "unknown"])
+  })
+
+  test("an unknown span cannot make a closed period look running", () => {
+    // The pipeline writes `datesInOffice: None` for a row with no start date.
+    // One such row in WP20 must not collapse its boards to that row and call
+    // the other 699 departed.
+    const rows = [
+      ...Array.from({ length: 699 }, (_, i) => span(`closed-${i}`, "2021-10-26", "2025-03-25")),
+      { id: "unknown", datesInOffice: null },
+    ]
+    expect(periodRunning(rows)).toBe(false)
+    expect(rankedMandates(rows)).toHaveLength(700)
+  })
+
+  test("a month board keeps a member for the months they served through", () => {
+    const rows = [
+      span("stays", "2025-03-25", null),
+      span("baerbock", "2025-03-25", "2025-06-30"),
+      span("otte", "2025-03-25", "2025-06-05"),
+      span("successor", "2025-06-06", null),
+    ]
+    // May: both later departures sat all month; the June successor had not
+    // entered office yet.
+    expect(ids(rankedMandates(rows, { from: "2025-05-01", to: "2025-05-31" }))).toEqual([
+      "baerbock",
+      "otte",
+      "stays",
+    ])
+    // June: Otte left on the 5th; Baerbock's mandate ended on the 30th, and
+    // ends are exclusive, so she did not sit through June either.
+    expect(ids(rankedMandates(rows, { from: "2025-06-01", to: "2025-06-30" }))).toEqual([
+      "stays",
+      "successor",
+    ])
+    // A closed period ignores the month: every mandate, as before.
+    const closed = [span("a", "2021-10-26", "2025-03-25"), span("b", "2021-10-26", "2023-06-30")]
+    expect(rankedMandates(closed, { from: "2024-01-01", to: "2024-01-31" })).toHaveLength(2)
+  })
+})
+
+describe("periodRunning", () => {
+  test("is a known open mandate, not an unknown span", () => {
+    expect(periodRunning([{ datesInOffice: { start: "2025-03-25", end: null } }])).toBe(true)
+    expect(periodRunning([{ datesInOffice: null }])).toBe(false)
+    expect(periodRunning([{ datesInOffice: { start: "2021-10-26", end: "2025-03-25" } }])).toBe(
+      false,
+    )
+  })
+})
+
+describe("departedOn", () => {
+  test("names the day a member left a running period", () => {
+    expect(departedOn({ start: "2025-03-25", end: "2025-06-05" }, true)).toBe("2025-06-05")
+  })
+
+  test("a sitting member has not departed", () => {
+    expect(departedOn({ start: "2025-03-25", end: null }, true)).toBeNull()
+  })
+
+  test("nobody in a closed period has departed, though every row has an end", () => {
+    expect(departedOn({ start: "2021-10-26", end: "2025-03-25" }, false)).toBeNull()
+    expect(departedOn({ start: "2021-10-26", end: "2023-06-30" }, false)).toBeNull()
+  })
+
+  test("an unknown span is not a departure", () => {
+    expect(departedOn(null, true)).toBeNull()
+    expect(departedOn(undefined, true)).toBeNull()
   })
 })

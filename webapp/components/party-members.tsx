@@ -17,6 +17,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { api } from "@/convex/_generated/api"
+import { formatDateShort } from "@/lib/bundestag"
 import { formatCount, formatRate, formatScore, initials } from "@/lib/format"
 import { type PartyKey, partyByKey } from "@/lib/parties"
 
@@ -34,10 +35,13 @@ import { type PartyKey, partyByKey } from "@/lib/parties"
  * give no sign that it has. A page headed "Members of the CDU/CSU group" must
  * list the whole group.
  *
- * ## Unscored members are listed, and are not ranked
+ * ## Unscored and departed members are listed, and are not ranked
  *
  * A mandate the nightly sweep has not reached appears at the foot of the table
- * with a dash where a rank and a score would be. Both halves of that matter:
+ * with a dash where a rank and a score would be. So does a member who left
+ * during the running period (`departedOn`, from `getPartyMembers`): their score
+ * is shown, dated, and not numbered against the sitting group — see
+ * `rankedMandates` in lib/tenure.ts. Both halves of that matter:
  * dropping them would make this list disagree with the seat count on the
  * dashboard, and ranking them at the bottom would assert they are the least
  * active — the distinction `getMPsWithScores` draws by returning `null` rather
@@ -115,9 +119,10 @@ export function PartyMembers({ party, wahlperiode }: { party: PartyKey; wahlperi
                 className={row.rank > 0 && row.rank <= 3 ? "bg-muted/30" : undefined}
               >
                 <TableCell>
-                  {/* Rank 0 is `getPartyMembers`' marker for an unscored
-                      mandate — distinguishable from every real rank, which
-                      starts at 1. Rendered as a dash rather than as a position. */}
+                  {/* Rank 0 is `getPartyMembers`' marker for a mandate with
+                      no rank — unscored, or departed from the running period —
+                      distinguishable from every real rank, which starts at 1.
+                      Rendered as a dash rather than as a position. */}
                   {row.rank === 0 ? (
                     <span className="text-muted-foreground text-xs">—</span>
                   ) : (
@@ -146,6 +151,17 @@ export function PartyMembers({ party, wahlperiode }: { party: PartyKey; wahlperi
                       noise; on the six rows where it differs, it is the fact. */}
                   {partyByKey(party).label !== row.fraktion && (
                     <PartyBadge fraktion={row.fraktion} className="mt-1" />
+                  )}
+                  {/* Why this row has no rank: a member who left during the
+                      running period is listed with their group but not
+                      numbered against it — see `departedOn` on
+                      `getPartyMembers`. */}
+                  {row.departedOn !== null && (
+                    <span className="block text-muted-foreground text-xs">
+                      {t("mp.departedOn", {
+                        date: formatDateShort(row.departedOn, locale),
+                      })}
+                    </span>
                   )}
                 </TableCell>
 

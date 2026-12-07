@@ -8,7 +8,7 @@ import {
   type ScoreInputs,
   type ScoreWeights,
 } from "../lib/scoring"
-import { fullDataBasis } from "../lib/tenure"
+import { fullDataBasis, rankedMandateIds } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { internalMutation, type MutationCtx, type QueryCtx, query } from "./_generated/server"
 import { activityDates } from "./activities"
@@ -601,6 +601,18 @@ export const getRankings = query({
      * The home page's bottom board passes it; nothing else needs to.
      */
     requireFullDataBasis: v.optional(v.boolean()),
+    /**
+     * Leave out members who left the Bundestag during a period that is still
+     * running — `rankedMandates` in lib/tenure.ts, the rule every board on
+     * /rankings and the group means apply. A no-op for a closed period, which
+     * compares every mandate.
+     *
+     * Opt-in for the reason `requireFullDataBasis` is: the pipeline scripts
+     * count scored rows through this query, and a departed member's score row
+     * is still a scored row. Both home boards pass it, in both directions —
+     * a departed member is not part of the comparison at either end.
+     */
+    sittingOnly: v.optional(v.boolean()),
   },
   returns: v.array(
     v.object({
@@ -642,15 +654,21 @@ export const getRankings = query({
       .order(args.direction === "asc" ? "asc" : "desc")
 
     let rows: Doc<"activityScores">[]
-    if (args.requireFullDataBasis === true) {
-      // The window and the crosswalk test are properties of the whole period,
-      // so the whole roster is read once — one indexed range, bounded by the
-      // roster (≤772 rows) like every whole-period board in convex/rankings.ts.
+    if (args.requireFullDataBasis === true || args.sittingOnly === true) {
+      // The window, the crosswalk test and whether the period is still running
+      // are properties of the whole period, so the whole roster is read once —
+      // one indexed range, bounded by the roster (≤772 rows) like every
+      // whole-period board in convex/rankings.ts.
       const roster = await periodRoster(ctx, args.wahlperiode)
-      const eligible = fullDataBasis(
-        [...roster.values()],
-        args.month === null ? null : monthWindow(args.month),
-      )
+      const everyone = [...roster.values()]
+      const eligible =
+        args.requireFullDataBasis === true
+          ? fullDataBasis(everyone, args.month === null ? null : monthWindow(args.month))
+          : () => true
+      const compared =
+        args.sittingOnly === true
+          ? rankedMandateIds(everyone, args.month === null ? null : monthWindow(args.month))
+          : null
       // Walked lazily off the index and stopped at `limit` kept rows, so the
       // score reads are the excluded members passed over plus the page —
       // never more than one score row per roster member.
@@ -658,6 +676,7 @@ export const getRankings = query({
       for await (const row of ordered) {
         const mp = roster.get(row.mpInternalId)
         if (mp === undefined || !eligible(mp)) continue
+        if (compared !== null && !compared.has(mp.internalId)) continue
         rows.push(row)
         if (rows.length >= limit) break
       }

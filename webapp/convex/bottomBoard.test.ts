@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import type { QueryCtx } from "./_generated/server"
 import { getRankings } from "./activityScores"
-import { recordingCtx } from "./lib/readRecorder.testing"
+import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
 import { getMetricRankings, getNormalisedRankings } from "./rankings"
 
 /**
@@ -14,11 +13,6 @@ import { getMetricRankings, getNormalisedRankings } from "./rankings"
  * and ignores `.order()`, so the scores are listed ascending — the order the
  * index would hand an ascending read.
  */
-
-type QueryHandler<TArgs, TResult> = (ctx: QueryCtx, args: TArgs) => Promise<TResult>
-function handlerOf<TArgs, TResult>(fn: unknown): QueryHandler<TArgs, TResult> {
-  return (fn as { _handler: QueryHandler<TArgs, TResult> })._handler
-}
 
 const OPEN = { start: "2025-03-25", end: null }
 
@@ -162,10 +156,15 @@ type MetricArgs = {
   metric: "totalScore"
   direction?: "asc" | "desc"
 }
-type BoardResult = { rows: Array<{ mpInternalId: string }>; total: number; withheld: number }
+type BoardResult = {
+  rows: Array<{ mpInternalId: string }>
+  total: number
+  withheld: number
+  departed: number
+}
 
 describe("/rankings' ascending reads", () => {
-  test("the totals board withholds partial mandates and unresolved members, and says how many", async () => {
+  test("the totals board withholds late joiners and unresolved members, and says how many", async () => {
     const { ctx } = recordingCtx({ mps, activityScores: scores })
     const handler = handlerOf<MetricArgs, BoardResult>(getMetricRankings)
     const result = await handler(ctx, {
@@ -175,11 +174,16 @@ describe("/rankings' ascending reads", () => {
       direction: "asc",
     })
     expect(result.rows[0].mpInternalId).toBe("rouenhoff")
-    expect(result.withheld).toBe(6)
+    // Otte and Foullong left a running period, so they are not compared at
+    // all (`rankedMandates`) and are counted as departed, not withheld. The
+    // four withheld are Trabert, Knodel and Mützenich (no DIP identity) and
+    // Mandrella (sworn in late).
+    expect(result.departed).toBe(2)
+    expect(result.withheld).toBe(4)
     expect(result.total).toBe(6)
   })
 
-  test("descending, every member stays", async () => {
+  test("descending, every sitting member stays", async () => {
     const { ctx } = recordingCtx({ mps, activityScores: scores })
     const handler = handlerOf<MetricArgs, BoardResult>(getMetricRankings)
     const result = await handler(ctx, {
@@ -189,16 +193,21 @@ describe("/rankings' ascending reads", () => {
       direction: "desc",
     })
     expect(result.withheld).toBe(0)
-    expect(result.total).toBe(12)
+    expect(result.departed).toBe(2)
+    expect(result.total).toBe(10)
   })
 
-  test("the per-month board keeps partial mandates — it divides by tenure — but not unresolved ones", async () => {
+  test("the per-month board keeps late joiners — it divides by tenure — but not unresolved or departed ones", async () => {
     const { ctx } = recordingCtx({ mps, activityScores: scores })
     const handler = handlerOf<Omit<MetricArgs, "metric">, BoardResult>(getNormalisedRankings)
     const result = await handler(ctx, { wahlperiode: 21, month: null, direction: "asc" })
     const ids = result.rows.map((row) => row.mpInternalId)
-    expect(ids).toContain("otte")
-    expect(ids).toContain("foullong")
+    expect(ids).toContain("mandrella")
+    // Departed from a running period: off every board, this one included, so
+    // that all boards compare one population.
+    expect(ids).not.toContain("otte")
+    expect(ids).not.toContain("foullong")
+    expect(result.departed).toBe(2)
     expect(ids).not.toContain("trabert")
     expect(ids).not.toContain("knodel")
     expect(ids).not.toContain("muetzenich")

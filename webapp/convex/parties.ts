@@ -4,6 +4,7 @@ import { occupationOf } from "../lib/bundestag"
 import { PARTY_KEYS, type PartyKey, partyFor } from "../lib/parties"
 import { competitionRanks } from "../lib/ranking"
 import { mandateType, RANKING_METRICS } from "../lib/taxonomy"
+import { departedOn, periodRunning, rankedMandateIds } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
 import { literalUnion } from "./lib/validators"
@@ -109,6 +110,11 @@ const partyMemberRow = v.object({
    * renders a dash, and a dash is not a claim that the member has no trade.
    */
   occupation: v.union(v.null(), v.string()),
+  /** The day this member left the Bundestag, for a period that is still
+   * running; null for everyone the group's ranking compares. A departed member
+   * stays on their group's list — they were a member — but carries rank 0 and
+   * sorts after the ranked members, for the reason `rosterByParty` gives. */
+  departedOn: v.union(v.null(), v.string()),
   /** Null, never 0, for a mandate the nightly sweep has not reached. The
    * distinction `getMPsWithScores` draws for the same reason: an unscored MP
    * and an inactive one are different claims, and a 0 in a ranked column
@@ -162,12 +168,21 @@ function median(values: readonly number[]): number {
  *
  * Shared by both public queries below so the seat counts on the dashboard and
  * the member list of one party cannot disagree about who is in a group.
+ *
+ * `compared` is the part of the roster the group means are taken over —
+ * `rankedMandates` in lib/tenure.ts, the rule every leaderboard applies: in a
+ * running period the sitting members, in a closed one every mandate. A member
+ * who left mid-period stopped accumulating a total on the day they left, so
+ * averaging them in would pull their group's mean down by however early they
+ * went — the leaderboard bug, restated as a group figure.
  */
 async function rosterByParty(
   ctx: QueryCtx,
   wahlperiode: number,
 ): Promise<{
   mps: Doc<"mps">[]
+  compared: Set<string>
+  running: boolean
   scores: Map<string, Doc<"activityScores">>
 }> {
   const [mps, scoreRows] = await Promise.all([
@@ -187,7 +202,12 @@ async function rosterByParty(
       )
       .collect(),
   ])
-  return { mps, scores: new Map(scoreRows.map((row) => [row.mpInternalId, row])) }
+  return {
+    mps,
+    compared: rankedMandateIds(mps),
+    running: periodRunning(mps),
+    scores: new Map(scoreRows.map((row) => [row.mpInternalId, row])),
+  }
 }
 
 // --- public queries --------------------------------------------------------
@@ -217,14 +237,28 @@ export const getPartyComparison = query({
      * sweep has not reached everyone, which the page says rather than quietly
      * averaging over whoever happens to have a row. */
     totalScored: v.number(),
+    /** Members who left during a period that is still running, and are
+     * therefore in none of the figures above — not in a group's `mandates`,
+     * not in its means. Counted so the page can say so; 0 for a closed period,
+     * which compares every mandate. See `rosterByParty`. */
+    departed: v.number(),
   }),
   handler: async (ctx, args) => {
-    const { mps, scores } = await rosterByParty(ctx, args.wahlperiode)
+    const { mps, compared, scores } = await rosterByParty(ctx, args.wahlperiode)
 
     const byParty = new Map<PartyKey, Accumulator>()
     let totalScored = 0
+    let departed = 0
 
     for (const mp of mps) {
+      // Out of every figure, the seat count included: the group's `mandates`
+      // is the denominator the reader checks the means against, and a seat
+      // counted twice — the departed member and their successor — is the
+      // 635-against-630 disagreement ENG-305 removed from the dashboard.
+      if (!compared.has(mp.internalId)) {
+        departed++
+        continue
+      }
       const key = partyFor(mp.fraktion).key
       const accumulator = byParty.get(key) ?? emptyAccumulator()
       accumulator.mandates++
@@ -293,7 +327,7 @@ export const getPartyComparison = query({
       // three-member group. Ties break on the key so the order is stable.
       .sort((a, b) => b.mandates - a.mandates || a.partyKey.localeCompare(b.partyKey))
 
-    return { parties, totalMandates: mps.length, totalScored }
+    return { parties, totalMandates: mps.length - departed, totalScored, departed }
   },
 })
 
@@ -323,12 +357,12 @@ export const getPartyMembers = query({
     /** Members of the group, scored or not — the size of the whole list, so a
      * truncated page is distinguishable from a small Fraktion. */
     total: v.number(),
-    /** How many of them carry a score. The denominator every rank here is
-     * against; the rest are the tail. */
+    /** How many of them carry a score. The ranks are over the subset of these
+     * that is still sitting (see `departedOn`); the rest are the tail. */
     scored: v.number(),
   }),
   handler: async (ctx, args) => {
-    const { mps, scores } = await rosterByParty(ctx, args.wahlperiode)
+    const { mps, running, scores } = await rosterByParty(ctx, args.wahlperiode)
 
     const members = mps.filter((mp) => partyFor(mp.fraktion).key === args.party)
 
@@ -352,35 +386,41 @@ export const getPartyMembers = query({
         // `v.optional` in storage, so an un-enriched row has no key and an
         // `undefined` would fail this query's returns validator outright.
         occupation: occupationOf(mp),
+        departedOn: departedOn(mp.datesInOffice, running),
         totalScore: score?.totalScore ?? null,
         voteParticipationRate: score?.voteParticipationRate ?? null,
       }
     })
 
-    // Scored first, descending; unscored last in alphabetical order. Ranks are
-    // assigned only to the scored ones — see below.
+    // Ranked members first, descending by score; then departed members, then
+    // unscored ones, each tail alphabetical. Ranks are assigned only to the
+    // first block — see below.
+    const tier = (row: (typeof rows)[number]) =>
+      row.departedOn !== null ? 1 : row.totalScore === null ? 2 : 0
     rows.sort((a, b) => {
-      if (a.totalScore === null && b.totalScore === null) {
-        return a.name.localeCompare(b.name, "de")
+      const byTier = tier(a) - tier(b)
+      if (byTier !== 0) return byTier
+      if (tier(a) === 0 && a.totalScore !== null && b.totalScore !== null) {
+        return b.totalScore - a.totalScore || a.name.localeCompare(b.name, "de")
       }
-      if (a.totalScore === null) return 1
-      if (b.totalScore === null) return -1
-      return b.totalScore - a.totalScore || a.name.localeCompare(b.name, "de")
+      return a.name.localeCompare(b.name, "de")
     })
 
-    // Competition ranking over the scored members — `competitionRanks` in
+    // Competition ranking over the ranked members — `competitionRanks` in
     // lib/ranking.ts, the same function convex/rankings.ts numbers its
     // leaderboards with, so a Fraktion's own list and the chamber-wide board
-    // cannot disagree about what a tie means. Rank 0 is its marker for an
-    // unscored mandate; the table renders it as a dash.
-    const ranks = competitionRanks(rows.map((row) => row.totalScore))
+    // cannot disagree about what a tie means. Rank 0 is its marker for a
+    // mandate with no rank — unscored, or departed — and the table renders it
+    // as a dash. A departed member's score is still shown; it is only not
+    // numbered against the sitting group.
+    const ranks = competitionRanks(rows.map((row) => (tier(row) === 0 ? row.totalScore : null)))
     const ranked = rows.map((row, index) => ({ ...row, rank: ranks[index] }))
 
     const limit = args.limit === undefined ? ranked.length : Math.max(1, Math.floor(args.limit))
     return {
       rows: ranked.slice(0, limit),
       total: ranked.length,
-      scored: ranked.filter((row) => row.rank > 0).length,
+      scored: ranked.filter((row) => row.totalScore !== null).length,
     }
   },
 })
