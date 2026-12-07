@@ -12,7 +12,13 @@ import {
 // The tenure denominator, imported rather than restated — see
 // `getNormalisedRankings`, which is the only board whose figure is not a stored
 // column and therefore the only one that could grow a second copy of a formula.
-import { type BottomRule, fullDataBasis, normalisedScore, tenureDays } from "../lib/tenure"
+import {
+  type BottomRule,
+  fullDataBasis,
+  normalisedScore,
+  rankedMandateIds,
+  tenureDays,
+} from "../lib/tenure"
 // The candidate-month enumerator, imported rather than restated — see
 // `getRankingFilterOptions`, the only caller that needs a date range turned
 // into a list of `YYYY-MM` strings.
@@ -199,7 +205,11 @@ async function scoredRoster(
   filters: Filters,
   direction: "asc" | "desc" = "desc",
   bottomRule: BottomRule = "full",
-): Promise<{ joined: Array<{ score: Doc<"activityScores">; mp: Doc<"mps"> }>; withheld: number }> {
+): Promise<{
+  joined: Array<{ score: Doc<"activityScores">; mp: Doc<"mps"> }>
+  withheld: number
+  departed: number
+}> {
   const [scores, mps] = await Promise.all([
     ctx.db
       .query("activityScores")
@@ -219,20 +229,45 @@ async function scoredRoster(
       ? fullDataBasis([...mps.values()], month === null ? null : monthWindow(month), bottomRule)
       : null
 
+  // Who is compared at all: in a running period the sitting members only, in a
+  // closed one every mandate — `rankedMandates` in lib/tenure.ts, the same
+  // rule as the seat counts. Applied in both directions, unlike `eligible`: a
+  // departed member is not "too little data for the bottom", they are not part
+  // of this period's comparison, so they leave the top of the board as well.
+  // A month board keeps a member for the months they served through. Over the
+  // whole roster, not the filtered rows, for the reason `eligible` is.
+  const compared = rankedMandateIds([...mps.values()], month === null ? null : monthWindow(month))
+
   const nowMs = Date.now()
   const joined = []
   let withheld = 0
+  let departed = 0
   for (const score of scores) {
     const mp = mps.get(score.mpInternalId)
     if (!mp || !passes(mp, filters, nowMs)) continue
+    if (!compared.has(mp.internalId)) {
+      departed++
+      continue
+    }
     if (eligible !== null && !eligible(mp)) {
       withheld++
       continue
     }
     joined.push({ score, mp })
   }
-  return { joined, withheld }
+  return { joined, withheld, departed }
 }
+
+/**
+ * Members the filters admitted but the board leaves out because they left the
+ * Bundestag during a period that is still running — see `rankedMandates`.
+ *
+ * Returned by every board so the page can say how many and where they are,
+ * the duty `withheld` and `unrankable` already discharge: a board that holds
+ * 630 of 635 mandates without saying so reads as the whole roster. Always 0 for
+ * a closed period, which compares every mandate.
+ */
+const departedField = v.number()
 
 /** The wire shape, minus the rank — assigned after sorting. */
 function toRow(score: Doc<"activityScores">, mp: Doc<"mps">) {
@@ -328,6 +363,7 @@ export const getMetricRankings = query({
      * the bottom of a board names only members with the full data basis (see
      * `scoredRoster`). Always 0 descending. */
     withheld: v.number(),
+    departed: departedField,
   }),
   handler: async (ctx, args) => {
     // Validates `month` before anything is read: an unpadded "2026-6" is stored
@@ -335,7 +371,7 @@ export const getMetricRankings = query({
     // that looks like a month nobody worked. See `monthWindow`'s header.
     monthWindow(args.month)
 
-    const { joined, withheld } = await scoredRoster(
+    const { joined, withheld, departed } = await scoredRoster(
       ctx,
       args.wahlperiode,
       args.month,
@@ -353,6 +389,7 @@ export const getMetricRankings = query({
     return {
       ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
       withheld,
+      departed,
     }
   },
 })
@@ -429,11 +466,15 @@ export const getNormalisedRankings = query({
      * stays; a member with no DIP identity does not. Counted apart from
      * `unrankable`, which is a different reason (no rate at all). */
     withheld: v.number(),
+    /** As on `getMetricRankings`. A per-month rate would compare a departed
+     * member fairly, but the boards compare one population, so this one leaves
+     * them out too rather than being the only board that names them. */
+    departed: departedField,
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
 
-    const { joined, withheld } = await scoredRoster(
+    const { joined, withheld, departed } = await scoredRoster(
       ctx,
       args.wahlperiode,
       args.month,
@@ -469,6 +510,7 @@ export const getNormalisedRankings = query({
       ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
       unrankable,
       withheld,
+      departed,
     }
   },
 })
@@ -516,12 +558,13 @@ export const getRisingRankings = query({
       }),
     ),
     total: v.number(),
+    departed: departedField,
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
     monthWindow(args.previousMonth)
 
-    const [{ joined: current }, previous] = await Promise.all([
+    const [{ joined: current, departed }, previous] = await Promise.all([
       // Descending only — the board ranks the biggest rise first and has no
       // ascending read, so nothing is withheld here.
       scoredRoster(ctx, args.wahlperiode, args.month, args),
@@ -551,7 +594,10 @@ export const getRisingRankings = query({
       (row) => row.change,
       (row) => row.name,
     )
-    return paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50))
+    return {
+      ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
+      departed,
+    }
   },
 })
 
@@ -650,10 +696,15 @@ export const getCrossPartyRankings = query({
     /** The window actually examined, so the page can state it. 0 for the period
      * scope — see the header. */
     ballotsExamined: v.number(),
+    departed: departedField,
   }),
   handler: async (ctx, args) => {
     const scope = args.scope ?? "period"
     const mps = await periodRoster(ctx, args.wahlperiode)
+    // The same population as every other board — see `scoredRoster`. The
+    // ballot tally itself still reads the whole roster: a group's line on a
+    // ballot is how all of its members voted, departed ones included.
+    const compared = rankedMandateIds([...mps.values()])
     const nowMs = Date.now()
 
     const { counts, ballotsExamined } =
@@ -672,9 +723,14 @@ export const getCrossPartyRankings = query({
     const totals = new Map(scores.map((row) => [row.mpInternalId, row.totalScore]))
 
     const rows = []
+    let departed = 0
     for (const [mpInternalId, tally] of counts) {
       const mp = mps.get(mpInternalId)
       if (!mp || !passes(mp, args, nowMs)) continue
+      if (!compared.has(mpInternalId)) {
+        departed++
+        continue
+      }
       rows.push({
         mpInternalId,
         name: mp.name,
@@ -701,6 +757,7 @@ export const getCrossPartyRankings = query({
       ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
       scope,
       ballotsExamined,
+      departed,
     }
   },
 })
@@ -849,13 +906,20 @@ export const getRankingFilterOptions = query({
     let periodStart: string | null = null
     let periodEnd: string | null = null
 
+    // The counts beside each option are the size of the board it narrows to,
+    // so they count the members the boards compare — `rankedMandates`. The
+    // month range below still reads every mandate: a departed member's months
+    // are months of the period.
+    const compared = rankedMandateIds(mps)
     for (const mp of mps) {
-      fraktionen.set(mp.fraktion, (fraktionen.get(mp.fraktion) ?? 0) + 1)
-      const state = stateOf(mp.federalState)
-      if (state !== null) states.set(state, (states.get(state) ?? 0) + 1)
-      for (const group of AGE_GROUP_KEYS) {
-        if (inAgeGroup(mp.birthDate, group, nowMs)) {
-          ageGroups.set(group, (ageGroups.get(group) ?? 0) + 1)
+      if (compared.has(mp.internalId)) {
+        fraktionen.set(mp.fraktion, (fraktionen.get(mp.fraktion) ?? 0) + 1)
+        const state = stateOf(mp.federalState)
+        if (state !== null) states.set(state, (states.get(state) ?? 0) + 1)
+        for (const group of AGE_GROUP_KEYS) {
+          if (inAgeGroup(mp.birthDate, group, nowMs)) {
+            ageGroups.set(group, (ageGroups.get(group) ?? 0) + 1)
+          }
         }
       }
       if (mp.datesInOffice !== null) {
