@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Doc } from "./_generated/dataModel"
-import type { QueryCtx } from "./_generated/server"
-import { boundsOf, recordingCtx } from "./lib/readRecorder.testing"
+import { boundsOf, handlerOf, recordingCtx } from "./lib/readRecorder.testing"
 import { getRankingFilterOptions, passes } from "./rankings"
 
 /**
@@ -10,11 +9,6 @@ import { getRankingFilterOptions, passes } from "./rankings"
  * here per that file's note that duplicating it beats a shared
  * `*_Handler` refactor for a handful of read-only assertions.
  */
-type QueryHandler<TArgs, TResult> = (ctx: QueryCtx, args: TArgs) => Promise<TResult>
-function handlerOf<TArgs, TResult>(fn: unknown): QueryHandler<TArgs, TResult> {
-  return (fn as { _handler: QueryHandler<TArgs, TResult> })._handler
-}
-
 /**
  * The federal-state filter, at the predicate every leaderboard runs it through.
  *

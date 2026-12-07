@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { QueryCtx } from "./_generated/server"
-import { recordingCtx } from "./lib/readRecorder.testing"
+import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
 import { getFractionSizes, listPeriods } from "./mps"
 import { getChamberStats, peakConcurrentMandates } from "./stats"
 
@@ -14,11 +13,6 @@ import { getChamberStats, peakConcurrentMandates } from "./stats"
  * — the alternative is a refactor that peels every counter handler out to
  * a `*_Handler` sibling, which the review flagged as unnecessary for M1.
  */
-type QueryHandler<TArgs, TResult> = (ctx: QueryCtx, args: TArgs) => Promise<TResult>
-function handlerOf<TArgs, TResult>(fn: unknown): QueryHandler<TArgs, TResult> {
-  return (fn as { _handler: QueryHandler<TArgs, TResult> })._handler
-}
-
 /**
  * Tests for the chamber size of a period that has ended.
  *

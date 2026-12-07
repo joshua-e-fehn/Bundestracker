@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import type { QueryCtx } from "./_generated/server"
 import { getRankings } from "./activityScores"
-import { recordingCtx } from "./lib/readRecorder.testing"
+import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
 import { getMetricRankings, getNormalisedRankings } from "./rankings"
 
 /**
@@ -14,11 +13,6 @@ import { getMetricRankings, getNormalisedRankings } from "./rankings"
  * and ignores `.order()`, so the scores are listed ascending — the order the
  * index would hand an ascending read.
  */
-
-type QueryHandler<TArgs, TResult> = (ctx: QueryCtx, args: TArgs) => Promise<TResult>
-function handlerOf<TArgs, TResult>(fn: unknown): QueryHandler<TArgs, TResult> {
-  return (fn as { _handler: QueryHandler<TArgs, TResult> })._handler
-}
 
 const OPEN = { start: "2025-03-25", end: null }
 

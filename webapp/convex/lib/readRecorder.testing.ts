@@ -229,6 +229,19 @@ export function recordingCtx(tables: Record<string, Row[]>): {
   return { ctx: { db } as unknown as QueryCtx, cost }
 }
 
+/** A query's handler, as a test calls it. */
+export type QueryHandler<TArgs, TResult> = (ctx: QueryCtx, args: TArgs) => Promise<TResult>
+
+/**
+ * The handler inside a registered Convex `query(...)`, so a test can call it
+ * with a `recordingCtx` rather than through a deployment. Reaches into
+ * `_handler`, which is not public API — one copy here rather than one per test
+ * file, so a Convex upgrade that renames it breaks in one place.
+ */
+export function handlerOf<TArgs, TResult>(fn: unknown): QueryHandler<TArgs, TResult> {
+  return (fn as { _handler: QueryHandler<TArgs, TResult> })._handler
+}
+
 /**
  * Whether a read is bounded by a field — i.e. the index constrains it rather
  * than the handler filtering afterwards.
