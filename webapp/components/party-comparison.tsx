@@ -101,6 +101,14 @@ export function PartyComparison({ wahlperiode }: { wahlperiode: number }) {
               the rest of this page's vocabulary rather than as a ternary here. */}
           {gap !== null && ` ${t(gap.key, { missing: formatCount(gap.missing, locale) })}`}
         </p>
+        {/* Who is in none of these figures, while the period runs: members who
+            left it (`rosterByParty` in convex/parties.ts). Without this the
+            mandate counts above would silently disagree with the roster. */}
+        {comparison.departed > 0 && (
+          <p className="text-muted-foreground text-xs">
+            {t("parties.departedExcluded", { count: formatCount(comparison.departed, locale) })}
+          </p>
+        )}
       </div>
 
       <section aria-labelledby="party-table-heading" className="flex flex-col gap-4">

@@ -201,6 +201,9 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
       : board.kind === "normalised"
         ? (normalisedResult?.withheld ?? 0)
         : 0
+  // Every board compares the same population, so every result carries the
+  // count of members it leaves out for having left — see `rankedMandates`.
+  const departed = result?.departed ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const sortField =
     sort?.field ??
@@ -346,6 +349,15 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
         // `normalisedUnrankable` above, a board that is short says so.
         <p className="text-muted-foreground text-xs">
           {t("rankings.bottomWithheld", { count: withheld })}
+        </p>
+      ) : null}
+
+      {departed > 0 ? (
+        // Who no board of a running period holds: members who left it. Said
+        // for the same reason as the two notes above — 630 rows of a 635-row
+        // roster read as the whole roster unless the page says otherwise.
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.departedExcluded", { count: departed })}
         </p>
       ) : null}
 

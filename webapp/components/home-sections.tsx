@@ -236,6 +236,9 @@ function ActivityBoard({
           limit: TOP_MP_COUNT,
           direction,
           requireFullDataBasis: direction === "asc",
+          // Both ends: a member who left mid-period is not compared with the
+          // sitting chamber at all — see `rankedMandates` in lib/tenure.ts.
+          sittingOnly: true,
         },
   )
 

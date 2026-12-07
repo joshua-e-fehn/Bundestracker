@@ -74,11 +74,11 @@ export function PartyMandateCard({ parties }: { parties: readonly PartyAggregate
         <p className="text-muted-foreground text-sm">{t("parties.mandates.subtitle")}</p>
 
         {/* The chamber-wide figure, above the per-group bars it is the sum of.
-            Deliberately "of {total} mandates" and not "of 630": the roster
-            carries 635 mandate rows for 630 concurrent seats (§6.2 — five
-            departures, five replacements), so the statutory number would
-            contradict the seat counts in the table above. See
-            `chamberMandateSplit`. */}
+            Deliberately "of {total} mandates" and not "of 630": the total
+            is the mandates the page compares (`rankedMandates` — the sitting
+            members while a period runs, every mandate once it has closed, so
+            WP20 counts 772 rows for its seats), and the statutory number would
+            contradict it. See `chamberMandateSplit`. */}
         <p className="text-pretty text-base leading-relaxed">
           <span className="font-semibold tabular-nums">
             {t("parties.mandates.headline", {

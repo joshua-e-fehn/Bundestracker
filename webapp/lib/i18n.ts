@@ -335,6 +335,11 @@ const de = {
     "{count} Mandat(e) ohne Wertung: keine erfasste Mandatszeit oder weniger als 30 Tage im Amt. Ein zu kurzer Zeitraum ergibt keine belastbare Quote — deshalb erscheinen sie hier nicht statt mit dem Wert null.",
   "rankings.bottomWithheld":
     "{count} Mandat(e) erscheinen in aufsteigender Reihenfolge nicht: Am unteren Ende stehen nur Abgeordnete mit vollständiger Datenzuordnung und — bei Gesamtwerten — vollem Mandat im Zeitraum. Wer später nachgerückt oder ausgeschieden ist oder keine DIP-Personenzuordnung hat, läge dort mangels Daten, nicht mangels Aktivität.",
+  // Members who left during a period that is still running are not compared
+  // with the sitting chamber at all — `rankedMandates` in lib/tenure.ts. Said
+  // beside the board so 630 rows of 635 mandates is not read as the roster.
+  "rankings.departedExcluded":
+    "{count} ausgeschiedene(s) Mandat(e) nicht im Vergleich: Wer während der laufenden Wahlperiode ausgeschieden ist, hat seine Werte nur bis zum Ausscheiden gesammelt und wird nicht mit den amtierenden Abgeordneten verglichen. Profil und Werte bleiben erhalten — im Abgeordnetenverzeichnis über den Filter „Status“.",
   "rankings.noPreviousMonth":
     "Für die gesamte Wahlperiode gibt es keinen Vormonat. Wählen Sie einen Monat.",
 
@@ -489,6 +494,13 @@ const de = {
   "mps.columnConstituency": "Wahlkreis",
   "mps.columnScore": "Aktivitätswert",
   "mps.columnParticipation": "Abstimmungsteilnahme",
+  // The roster's status filter: sitting members, or those who left during the
+  // running period (`departedOn` in lib/tenure.ts). Offered only while there
+  // are any, so a closed period never shows it.
+  "mps.filterStatus": "Status",
+  "mps.allStatuses": "Alle Mandate",
+  "mps.statusSitting": "Im Amt",
+  "mps.statusDeparted": "Ausgeschiedene Abgeordnete",
   "mps.listMandate": "Landesliste",
 
   // --- MP profile ---
@@ -514,6 +526,12 @@ const de = {
   "mp.electionMethod": "Mandatsart",
   "mp.datesInOffice": "Mandatszeit",
   "mp.stillServing": "im Amt",
+  // The profile of a member who left during the running period (see
+  // `departedOn` in lib/tenure.ts). The second sentence is why there is no rank
+  // anywhere on the page: they are not on any board of this period.
+  "mp.departedOn": "Ausgeschieden am {date}",
+  "mp.departedNote":
+    "Die Werte decken nur die Mandatszeit bis zum Ausscheiden ab. In den Ranglisten und Fraktionsmitteln dieser Wahlperiode wird das Mandat deshalb nicht mit den amtierenden Abgeordneten verglichen.",
   "mp.noBiography": "Für diese Wahlperiode liegen keine biografischen Angaben vor.",
   // The licence condition on every portrait, not a courtesy — see the header of
   // components/mp-photo.tsx and convex/schema.ts:207. "Foto:" rather than
@@ -1256,7 +1274,7 @@ const de = {
   // without saying so. The sentence names the board that does divide, because a
   // caveat a reader can act on beats one they can only note.
   "home.bottomMPsCaveat":
-    "Ein niedriger Wert heißt „wenig erfasst“, nicht „wenig gearbeitet“: Ausschussberatungen, Wahlkreisarbeit und Regierungsämter hinterlassen in den offenen Daten kaum Spuren. Verglichen werden Gesamtwerte; wer erst im Lauf der Wahlperiode nachgerückt oder ausgeschieden ist, erscheint hier deshalb nicht — die Rangliste „Aktivität je Monat im Amt“ vergleicht auch diese Mandate. Nur bewertete Mandate erscheinen hier.",
+    "Ein niedriger Wert heißt „wenig erfasst“, nicht „wenig gearbeitet“: Ausschussberatungen, Wahlkreisarbeit und Regierungsämter hinterlassen in den offenen Daten kaum Spuren. Verglichen werden Gesamtwerte; wer erst im Lauf der Wahlperiode nachgerückt ist, erscheint hier deshalb nicht — die Rangliste „Aktivität je Monat im Amt“ vergleicht auch diese Mandate. Wer während der laufenden Wahlperiode ausgeschieden ist, steht in keiner Rangliste und bleibt im Abgeordnetenverzeichnis auffindbar. Nur bewertete Mandate erscheinen hier.",
   // Who the bottom board can name at all (ENG-318): a member who joined late,
   // left mid-term, or whose DIP identity was never resolved reaches the bottom
   // for want of data, and is left off rather than named. See
@@ -1515,6 +1533,10 @@ const de = {
     "Die nächtliche Berechnung hat ein Mandat noch nicht erfasst. Es fehlt in jedem Mittelwert auf dieser Seite — es zählt nicht als Null.",
   "parties.coverageGap":
     "Die nächtliche Berechnung hat {missing} Mandate noch nicht erfasst. Sie fehlen in jedem Mittelwert auf dieser Seite — sie zählen nicht als Null.",
+  // The group means compare sitting members only while a period runs — see
+  // `rosterByParty` in convex/parties.ts.
+  "parties.departedExcluded":
+    "{count} während der Wahlperiode ausgeschiedene(s) Mandat(e) sind in keinem Mittelwert und keiner Mandatszahl enthalten: Ihre Werte reichen nur bis zum Ausscheiden.",
   "parties.empty": "Für diese Wahlperiode liegen noch keine Fraktionsdaten vor.",
 
   "parties.table.title": "Aktivitätswert je Fraktion",
@@ -1601,7 +1623,7 @@ const de = {
   "parties.mandates.headlineShare": "({share} der zugeordneten Mandate)",
   "parties.mandates.rowCounts": "{direct} direkt · {list} Liste",
   "parties.mandates.countNotice":
-    "Anders als die übrigen Zahlen auf dieser Seite sind dies vollständige Auszählungen, keine Mittelwerte: Die Mandatsart steht im Stammdatensatz jedes Mandats und hängt nicht davon ab, ob die Aktivität bereits bewertet wurde. Mandate ohne hinterlegte Mandatsart bleiben ungezählt und erscheinen weder als Direkt- noch als Listenmandat.",
+    "Anders als die übrigen Zahlen auf dieser Seite sind dies vollständige Auszählungen, keine Mittelwerte: Die Mandatsart steht im Stammdatensatz jedes Mandats und hängt nicht davon ab, ob die Aktivität bereits bewertet wurde. Während der laufenden Wahlperiode ausgeschiedene Mandate zählen wie überall auf dieser Seite nicht mit. Mandate ohne hinterlegte Mandatsart bleiben ungezählt und erscheinen weder als Direkt- noch als Listenmandat.",
 
   // --- coalition vs opposition ---
   "parties.coalition.title": "Regierung und Opposition",
@@ -2625,6 +2647,8 @@ const en: Dictionary = {
     "{count} mandate(s) not ranked: no recorded time in office, or less than 30 days served. Too short a span yields no dependable rate — so they are absent here rather than shown as zero.",
   "rankings.bottomWithheld":
     "{count} mandate(s) not shown in ascending order: the bottom of a board names only members with complete data matching and — for totals — a full mandate over the period. A member who joined late, left, or has no DIP person record would sit there for want of data, not of activity.",
+  "rankings.departedExcluded":
+    "{count} departed mandate(s) not compared: a member who left during the running electoral period only accumulated activity until they left, so they are not compared with sitting members. Their profile and figures remain — find them in the member directory with the “Status” filter.",
   "rankings.noPreviousMonth":
     "The whole electoral period has no previous month. Pick a month instead.",
 
@@ -2730,6 +2754,10 @@ const en: Dictionary = {
   "mps.columnConstituency": "Constituency",
   "mps.columnScore": "Activity score",
   "mps.columnParticipation": "Voting participation",
+  "mps.filterStatus": "Status",
+  "mps.allStatuses": "All mandates",
+  "mps.statusSitting": "In office",
+  "mps.statusDeparted": "Departed members",
   "mps.listMandate": "Party list",
 
   // --- MP profile ---
@@ -2750,6 +2778,9 @@ const en: Dictionary = {
   "mp.electionMethod": "Elected via",
   "mp.datesInOffice": "Time in office",
   "mp.stillServing": "in office",
+  "mp.departedOn": "Left on {date}",
+  "mp.departedNote":
+    "These figures cover only the time in office until leaving, so this mandate is not compared with sitting members in this period's rankings or group means.",
   "mp.noBiography": "No biographical details are recorded for this electoral period.",
   "mp.photoCredit": "Photo: {credit}",
   "mp.photoCreditVia": "Photo: {credit} / German Bundestag",
@@ -3202,7 +3233,7 @@ const en: Dictionary = {
   "home.bottomMPsTitle": "Least recorded activity",
   "home.bottomMPsSubtitle": "Lowest activity score in the current electoral period",
   "home.bottomMPsCaveat":
-    "A low figure means “little recorded”, not “little done”: committee deliberation, constituency work and government office leave next to no trace in the open data. These are totals, so a member who took their seat or left part-way through the electoral period does not appear here — the “activity per month in office” board compares those mandates too. Only scored mandates appear here.",
+    "A low figure means “little recorded”, not “little done”: committee deliberation, constituency work and government office leave next to no trace in the open data. These are totals, so a member who took their seat part-way through the electoral period does not appear here — the “activity per month in office” board compares those mandates too. A member who left during the running period is on no board and can still be found in the member directory. Only scored mandates appear here.",
   "home.bottomMPsBasis":
     "Only members with a full mandate over the period and complete data matching.",
   "home.latestVotesTitle": "Latest named votes",
@@ -3346,6 +3377,8 @@ const en: Dictionary = {
     "The nightly computation has not yet reached one mandate. It is missing from every mean on this page — it does not count as zero.",
   "parties.coverageGap":
     "The nightly computation has not yet reached {missing} mandates. They are missing from every mean on this page — they do not count as zero.",
+  "parties.departedExcluded":
+    "{count} mandate(s) that ended during the electoral period are in no mean and no mandate count: their figures only run until they left.",
   "parties.empty": "No group figures are available for this electoral period yet.",
 
   "parties.table.title": "Activity score by group",
@@ -3420,7 +3453,7 @@ const en: Dictionary = {
   "parties.mandates.headlineShare": "({share} of mandates with a recorded type)",
   "parties.mandates.rowCounts": "{direct} constituency · {list} list",
   "parties.mandates.countNotice":
-    "Unlike the other figures on this page these are complete counts rather than means: the mandate type is recorded against every mandate in the roster and does not depend on whether activity has been scored yet. Mandates with no recorded type are left uncounted and appear as neither constituency nor list.",
+    "Unlike the other figures on this page these are complete counts rather than means: the mandate type is recorded against every mandate in the roster and does not depend on whether activity has been scored yet. As everywhere on this page, mandates that ended during the running period are not counted. Mandates with no recorded type are left uncounted and appear as neither constituency nor list.",
 
   // --- coalition vs opposition ---
   "parties.coalition.title": "Government and opposition",

@@ -34,12 +34,19 @@ import {
 // itself — see `followedIds`. The roster arrives as a prop, because a preloaded
 // query cannot follow a period change; see the note on `rows`.
 import { api } from "@/convex/_generated/api"
-import { formatNumber, formatPercent, occupationOf, stateOf } from "@/lib/bundestag"
+import {
+  formatDateShort,
+  formatNumber,
+  formatPercent,
+  occupationOf,
+  stateOf,
+} from "@/lib/bundestag"
 import { scoreCeiling } from "@/lib/format"
 import type { TranslationKey } from "@/lib/i18n"
 import { landNameFor } from "@/lib/laender"
 import { foldName } from "@/lib/search"
 import { MANDATE_LABEL_KEYS, MANDATE_TYPES, mandateType } from "@/lib/taxonomy"
+import { departedOn, periodRunning } from "@/lib/tenure"
 
 /**
  * The roster table: search, filter, sort, page.
@@ -121,6 +128,9 @@ export type RosterRow = {
      */
     occupation?: string | null
     profession?: string | null
+    /** Read for the status filter: an end date in a period that is still
+     * running is a member who left. See `departedOn` in lib/tenure.ts. */
+    datesInOffice: { start: string; end: string | null } | null
   }
   score: { totalScore: number; voteParticipationRate: number } | null
   committees: string[]
@@ -235,6 +245,7 @@ export function MPTable({
   const [state, setState] = useState<string>(ALL)
   const [committee, setCommittee] = useState<string>(ALL)
   const [electionMethod, setElectionMethod] = useState<string>(ALL)
+  const [status, setStatus] = useState<string>(ALL)
   const [minScore, setMinScore] = useState(0)
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({
     key: "name",
@@ -288,6 +299,23 @@ export function MPTable({
     return MANDATE_TYPES.filter((method) => present.has(method))
   }, [rows])
 
+  /**
+   * The day each member left, for members who left a period that is still
+   * running — `periodRunning` and `departedOn` from lib/tenure.ts, the rules
+   * `rankedMandates` applies on the server, so the roster's "departed" and the
+   * boards' excluded members are one set. Empty on a closed period, where the
+   * status filter is therefore not offered.
+   */
+  const departedDates = useMemo(() => {
+    const running = periodRunning(rows.map((row) => row.mp))
+    const dates = new Map<string, string>()
+    for (const row of rows) {
+      const left = departedOn(row.mp.datesInOffice, running)
+      if (left !== null) dates.set(row.mp.internalId, left)
+    }
+    return dates
+  }, [rows])
+
   // The ceiling for the score slider. `scoreCeiling` carries the rounding rule
   // and the empty-roster fallback, shared with the feed's threshold slider in
   // components/activity-feed.tsx.
@@ -305,6 +333,9 @@ export function MPTable({
       // An MP whose mandate type was never ingested matches neither value
       // rather than defaulting into one — see `ELECTION_METHODS`.
       if (electionMethod !== ALL && row.mp.electionMethod !== electionMethod) return false
+      if (status !== ALL && departedDates.has(row.mp.internalId) !== (status === "departed")) {
+        return false
+      }
       // An unscored MP is filtered out by any non-zero minimum. Treating null
       // as 0 would be the same behaviour, but stating it here is the point:
       // the row is excluded because its score is unknown, not because it is low.
@@ -315,7 +346,17 @@ export function MPTable({
       }
       return true
     })
-  }, [rows, deferredSearch, fraktion, state, committee, electionMethod, minScore])
+  }, [
+    rows,
+    deferredSearch,
+    fraktion,
+    state,
+    committee,
+    electionMethod,
+    status,
+    departedDates,
+    minScore,
+  ])
 
   const sorted = useMemo(() => {
     const factor = sort.direction === "asc" ? 1 : -1
@@ -435,6 +476,27 @@ export function MPTable({
               value: method,
               label: t(MANDATE_LABEL_KEYS[method]),
             }))}
+          />
+        )}
+
+        {/* Members who left during the running period: off every board and
+            every group mean (`rankedMandates`), and findable here. Only while
+            there are any, so a closed period does not offer a filter that
+            selects nobody. */}
+        {departedDates.size > 0 && (
+          <FilterSelect
+            id="mp-status"
+            label={t("mps.filterStatus")}
+            value={status}
+            onChange={(value) => {
+              setStatus(value)
+              setPage(0)
+            }}
+            allLabel={t("mps.allStatuses")}
+            options={[
+              { value: "sitting", label: t("mps.statusSitting") },
+              { value: "departed", label: t("mps.statusDeparted") },
+            ]}
           />
         )}
 
@@ -608,6 +670,7 @@ export function MPTable({
                   // "not followed" on `false`, which is the distinction the
                   // whole three-state arrangement exists for.
                   following={followedIds?.has(row.mp.internalId)}
+                  departedOn={departedDates.get(row.mp.internalId) ?? null}
                 />
               ))
             )}
@@ -678,7 +741,17 @@ export function MPTable({
  * like `w-screen`; that box is scrollable overflow inside `table-container`'s
  * `overflow-x-auto`, so it would put a horizontal scrollbar under every table.
  */
-function MPRow({ row, following }: { row: Row; following: boolean | undefined }) {
+function MPRow({
+  row,
+  following,
+  departedOn,
+}: {
+  row: Row
+  following: boolean | undefined
+  /** The day this member left the running period, or null — see
+   * `departedDates`. */
+  departedOn: string | null
+}) {
   const { t, locale } = useLocale()
   const router = useRouter()
   // Through the shared builder, so the roster's period reaches the profile.
@@ -713,12 +786,21 @@ function MPRow({ row, following }: { row: Row; following: boolean | undefined })
             credit={row.mp.photoCredit}
             className="size-8"
           />
-          <Link
-            href={href}
-            className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-          >
-            {row.mp.name}
-          </Link>
+          <div className="flex flex-col">
+            <Link
+              href={href}
+              className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+            >
+              {row.mp.name}
+            </Link>
+            {/* Under the name, so the row says why this member is on no board
+                of the period before the reader goes looking for them there. */}
+            {departedOn !== null ? (
+              <span className="text-muted-foreground text-xs">
+                {t("mp.departedOn", { date: formatDateShort(departedOn, locale) })}
+              </span>
+            ) : null}
+          </div>
         </div>
       </TableCell>
       <TableCell>
