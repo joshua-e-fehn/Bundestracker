@@ -411,9 +411,16 @@ export function rankedMandates<Row extends Spanned>(
   // only once it is on or before the month's last day — ends are exclusive,
   // as in `sitsOn`, so a member whose mandate ended on the 30th of June did
   // not sit through June. With no month this is exactly `sittingMandates`.
-  return rows.filter(
-    (row) => isOpen(row) || (row.datesInOffice != null && (row.datesInOffice.end ?? "") > month.to),
-  )
+  //
+  // The other edge: a successor sworn in after the month ended had not entered
+  // office yet, so an open mandate alone does not make them comparable for it.
+  // An unknown span still counts, as everywhere in this file.
+  return rows.filter((row) => {
+    const span = row.datesInOffice
+    if (span == null) return true
+    if (span.start > month.to) return false
+    return span.end === null || span.end > month.to
+  })
 }
 
 /** `rankedMandates`, as the set of `internalId`s a query filters score rows

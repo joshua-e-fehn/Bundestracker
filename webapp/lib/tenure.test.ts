@@ -416,12 +416,12 @@ describe("rankedMandates", () => {
       span("otte", "2025-03-25", "2025-06-05"),
       span("successor", "2025-06-06", null),
     ]
-    // May: both later departures sat all month.
+    // May: both later departures sat all month; the June successor had not
+    // entered office yet.
     expect(ids(rankedMandates(rows, { from: "2025-05-01", to: "2025-05-31" }))).toEqual([
       "baerbock",
       "otte",
       "stays",
-      "successor",
     ])
     // June: Otte left on the 5th; Baerbock's mandate ended on the 30th, and
     // ends are exclusive, so she did not sit through June either.
