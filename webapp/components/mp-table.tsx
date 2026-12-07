@@ -333,7 +333,13 @@ export function MPTable({
       // An MP whose mandate type was never ingested matches neither value
       // rather than defaulting into one — see `ELECTION_METHODS`.
       if (electionMethod !== ALL && row.mp.electionMethod !== electionMethod) return false
-      if (status !== ALL && departedDates.has(row.mp.internalId) !== (status === "departed")) {
+      // Only while the selector is shown: a period with no departures hides it,
+      // and a status left over from another period must not empty the roster.
+      if (
+        departedDates.size > 0 &&
+        status !== ALL &&
+        departedDates.has(row.mp.internalId) !== (status === "departed")
+      ) {
         return false
       }
       // An unscored MP is filtered out by any non-zero minimum. Treating null
