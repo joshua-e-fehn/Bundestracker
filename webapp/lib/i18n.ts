@@ -801,6 +801,29 @@ const de = {
   "score.component.voteParticipation": "Abstimmungsteilnahme",
   "score.component.committees": "Ausschüsse",
   "score.component.billSponsorships": "Gesetzentwürfe",
+  // "Regierungsarbeit im Parlament" (ENG-370): the area that replaces
+  // committee work and own initiatives for members in government office.
+  "gov.area": "Regierungsarbeit im Parlament",
+  "gov.disclosure":
+    "Die Arbeit in einem Ministerium hinterlässt keine öffentliche Spur je Person. Dieser Wert erfasst nur die parlamentarische Rechenschaft eines Regierungsmitglieds: Reden, Antworten auf Fragen der Abgeordneten, Regierungsbefragung, Regierungserklärungen, Bundesrat und Abstimmungen — nicht die Regierungsarbeit selbst.",
+  "gov.limitedData": "eingeschränkte Datenlage",
+  "gov.limitedDataHint":
+    "Als Beauftragte ohne eigene Zeichnungsbefugnis im Ressort beantwortet diese Staatsministerin bzw. dieser Staatsminister keine allgemeinen Anfragen. Der Teil „Antworten“ steht deshalb neutral auf 50.",
+  "gov.share":
+    "{share} % des Zeitraums im Regierungsamt: Der Wert mischt den Regierungswert ({government}) und den Wert als Abgeordnete/r ({backbench}) nach Monaten.",
+  "gov.peers.cabinet": "Verglichen mit den übrigen Kabinettsmitgliedern.",
+  "gov.peers.answering":
+    "Verglichen mit den Parlamentarischen Staatssekretärinnen und -sekretären.",
+  "gov.peers.delegate": "Verglichen mit den übrigen Staatsministerinnen und -ministern.",
+  "gov.part.cabinet.A": "Rede im Plenum (Wörter je Monat im Amt)",
+  "gov.part.cabinet.B":
+    "Rechenschaft: Regierungsbefragung ×3, Regierungserklärung ×2, Bundesrat ×1, Antworten ×0,1 (je Monat)",
+  "gov.part.answering.A":
+    "Antworten auf Fragen der Abgeordneten: je zur Hälfte im Vergleich zum eigenen Haus und zu allen Häusern",
+  "gov.part.answering.B": "Reden im Bundesrat für die Bundesregierung (je Monat)",
+  "gov.part.delegate.A": "Antworten (neutral 50, nicht messbar)",
+  "gov.part.delegate.B": "Je zur Hälfte Reden und Bundesrat",
+  "gov.partValue": "Perzentil {value} · Gewicht {weight}",
 
   // The three structural limits from lib/scoring.ts. They belong in the UI
   // rather than only in a comment: each one is a case where a low number means
@@ -1880,12 +1903,29 @@ const de = {
     "Bürgersprechstunden, Termine im Wahlkreis, Briefe, Vermittlung gegenüber Behörden: Nichts davon wird zentral erfasst. Ein Mandat, das den Schwerpunkt hier setzt, erscheint in diesen Daten als still.",
   "about.limits.office.title": "Regierungs- und Parlamentsämter",
   "about.limits.office.body":
-    "Ein Ministeramt oder ein Sitz im Präsidium verändert, was jemand tut, nicht wie viel: Regierungsmitglieder antworten auf Anfragen, statt sie zu stellen, und eine Sitzungsleitung ist keine Rede. Der Wert misst das als weniger, obwohl es nur anderes ist.",
+    "Ein Ministeramt oder ein Sitz im Präsidium verändert, was jemand tut, nicht wie viel: Regierungsmitglieder antworten auf Anfragen, statt sie zu stellen, und eine Sitzungsleitung ist keine Rede. Für Regierungsmitglieder ersetzt deshalb ein eigener Bereich die Ausschussarbeit und die Initiativen (Abschnitt „Regierungsämter“); die Arbeit im Ministerium selbst bleibt unsichtbar.",
   "about.limits.party.title": "Fraktions- und Parteiarbeit",
   "about.limits.party.body":
     "Arbeitsgruppen, Fraktionssitzungen, Verhandlungen zwischen den Fraktionen und die Abstimmung von Positionen finden vor dem statt, was am Ende als Dokument erscheint — und sind an keinem Dokument ablesbar.",
   // Die Konsequenz, ausgesprochen. Ohne diesen Satz liest sich die Liste als
   // Bescheidenheitsformel; mit ihm ist sie eine Einschränkung der Gültigkeit.
+  "about.government.title": "Regierungsämter",
+  "about.government.lead":
+    "Wer ein Regierungsamt hat, sitzt in keinem Ausschuss und stellt keine Anfragen an die eigene Regierung. Für diese Abgeordneten ersetzt der Bereich „Regierungsarbeit im Parlament“ die Ausschussarbeit und die eigenen Initiativen; Reden und Abstimmungen bleiben.",
+  "about.government.cabinet.title": "Kanzler und Bundesminister",
+  "about.government.cabinet.body":
+    "Reden 30 · Regierungsarbeit 60 · Abstimmungen 10. Regierungsarbeit ist zur Hälfte die Rede im Plenum — die Politik der Regierung im Bundestag zu vertreten, ist die messbare parlamentarische Hauptaufgabe eines Ministers — und zur Hälfte die Rechenschaft: Regierungsbefragung (×3), Regierungserklärung (×2), Rede im Bundesrat (×1), Antwort (×0,1), je Monat im Amt. Verglichen wird mit den übrigen Kabinettsmitgliedern.",
+  "about.government.psts.title": "Parlamentarische Staatssekretäre",
+  "about.government.psts.body":
+    "Reden 30 · Antworten 40 · Bundesrat 20 · Abstimmungen 10. Antworten auf schriftliche und mündliche Fragen der Abgeordneten zählen zur Hälfte im Vergleich zum Durchschnitt des eigenen Hauses — so zählt nicht, wie viele Fragen ein Ministerium bekommt — und zur Hälfte im Vergleich aller Häuser. Staatsminister im Auswärtigen Amt und im Kanzleramt werden ebenso bewertet.",
+  "about.government.delegate.title": "Beauftragte im Rang von Staatsministern",
+  "about.government.delegate.body":
+    "Sie zeichnen keine allgemeinen Antworten ihres Ressorts. Der Antwortteil steht deshalb neutral auf 50, und der Wert trägt den Hinweis „eingeschränkte Datenlage“.",
+  "about.government.rules.title": "Was nicht zählt",
+  "about.government.rules.body":
+    "Gesetzentwürfe, Verordnungen und Antworten auf Kleine Anfragen gibt ein Ministerium heraus, nicht eine Person, und ihre Zahl hängt am Ressort (48 Gesetzentwürfe im Justiz-, 4 im Entwicklungsministerium). Sie werden niemandem persönlich angerechnet. Wechselt jemand im Lauf des Zeitraums in ein Amt oder heraus, mischt der Wert Regierungs- und Abgeordnetenwert nach Monaten. Mutterschutz wird nicht als Abwesenheit gezählt. Regierungsmitglieder erscheinen nie in einer Liste der am wenigsten Aktiven.",
+  "about.government.disclosure":
+    "Die Arbeit in einem Ministerium — Gesetze vorbereiten, verhandeln, ein Haus führen — hinterlässt keine öffentliche Spur je Person. Der Wert misst nur die parlamentarische Rechenschaft, nicht die Regierungsarbeit.",
   "about.limits.conclusion":
     "Der Aktivitätswert misst deshalb die *dokumentierte* parlamentarische Tätigkeit eines Mandats. Er ist kein Maß für Fleiß, Einfluss oder Qualität, und die Rangfolge zweier Abgeordneter mit ähnlichen Werten sagt nichts über den Unterschied zwischen ihnen.",
 
@@ -2929,6 +2969,26 @@ const en: Dictionary = {
   "score.component.voteParticipation": "Voting participation",
   "score.component.committees": "Committees",
   "score.component.billSponsorships": "Bill sponsorships",
+  "gov.area": "Government work in parliament",
+  "gov.disclosure":
+    "Work inside a ministry leaves no public record per person. This score covers only a government member's parliamentary accountability: speeches, answers to members' questions, Question Time, government statements, the Bundesrat and votes — not the work of governing itself.",
+  "gov.limitedData": "limited data",
+  "gov.limitedDataHint":
+    "As a commissioner without signing authority in the ministry, this Minister of State answers no general questions. The 'answers' part therefore stands at a neutral 50.",
+  "gov.share":
+    "{share} % of the period in government office: the score blends the government score ({government}) and the score as a member ({backbench}) by months.",
+  "gov.peers.cabinet": "Compared with the other cabinet members.",
+  "gov.peers.answering": "Compared with the Parliamentary State Secretaries.",
+  "gov.peers.delegate": "Compared with the other Ministers of State.",
+  "gov.part.cabinet.A": "Plenary speaking (words per month in office)",
+  "gov.part.cabinet.B":
+    "Accountability: Question Time ×3, government statement ×2, Bundesrat ×1, answers ×0.1 (per month)",
+  "gov.part.answering.A":
+    "Answers to members' questions: half against their own ministry, half against all ministries",
+  "gov.part.answering.B": "Speeches for the federal government in the Bundesrat (per month)",
+  "gov.part.delegate.A": "Answers (neutral 50, not measurable)",
+  "gov.part.delegate.B": "Half speaking, half Bundesrat",
+  "gov.partValue": "percentile {value} · weight {weight}",
 
   "score.caveat.namedVotes":
     "Voting participation covers recorded (named) votes only. Every other ballot is a show of hands with no per-member record.",
@@ -3628,10 +3688,27 @@ const en: Dictionary = {
     "Surgeries, appointments in the constituency, correspondence, intervening with authorities: none of it is centrally recorded. A member who puts their weight here reads as quiet in this data.",
   "about.limits.office.title": "Government and parliamentary office",
   "about.limits.office.body":
-    "A ministry or a seat on the presidium changes what someone does, not how much: ministers answer questions rather than asking them, and chairing a sitting is not a speech. The score reads that as less, when it is only different.",
+    "A ministry or a seat on the presidium changes what someone does, not how much: ministers answer questions rather than asking them, and chairing a sitting is not a speech. For government members a separate area therefore replaces committee work and initiatives (section 'Government office'); the work inside the ministry itself stays invisible.",
   "about.limits.party.title": "Group and party work",
   "about.limits.party.body":
     "Working groups, group meetings, negotiations between groups and the settling of a position all happen upstream of whatever finally appears as a document — and are legible in no document.",
+  "about.government.title": "Government office",
+  "about.government.lead":
+    "A member in government office sits on no committee and files no questions to their own government. For them, the area 'Government work in parliament' replaces committee work and own initiatives; speaking and voting stay.",
+  "about.government.cabinet.title": "Chancellor and federal ministers",
+  "about.government.cabinet.body":
+    "Speaking 30 · government work 60 · voting 10. Government work is half plenary speaking — defending the government's policy in the Bundestag is a minister's main measurable parliamentary job — and half accountability: Question Time (×3), government statement (×2), Bundesrat speech (×1), answer (×0.1), per month in office. Compared with the other cabinet members.",
+  "about.government.psts.title": "Parliamentary State Secretaries",
+  "about.government.psts.body":
+    "Speaking 30 · answers 40 · Bundesrat 20 · voting 10. Answers to members' written and oral questions count half against the average of their own ministry — so how many questions a ministry receives does not count — and half against all ministries. Ministers of State at the Federal Foreign Office and the Chancellery are scored the same way.",
+  "about.government.delegate.title": "Commissioners with the rank of Minister of State",
+  "about.government.delegate.body":
+    "They sign none of their ministry's general answers. The answers part therefore stands at a neutral 50, and the score is labelled 'limited data'.",
+  "about.government.rules.title": "What does not count",
+  "about.government.rules.body":
+    "Government bills, ordinances and answers to minor interpellations are issued by a ministry, not by a person, and their number depends on the portfolio (48 bills from the justice ministry, 4 from development). They are credited to no one personally. A member who enters or leaves office during the period gets a blend of government and member score by months. Maternity leave does not count as absence. Government members never appear on a least-active list.",
+  "about.government.disclosure":
+    "Work inside a ministry — preparing laws, negotiating, running a department — leaves no public record per person. The score measures parliamentary accountability only, not the work of governing.",
   "about.limits.conclusion":
     "The activity score therefore measures a mandate's *documented* parliamentary activity. It is not a measure of diligence, influence or quality, and the ordering of two members with similar scores says nothing about the difference between them.",
 
