@@ -1,5 +1,6 @@
 import { type ObjectType, v } from "convex/values"
-import { bucketFor } from "../lib/scoring"
+import { type ActivityBucket, bucketFor } from "../lib/scoring"
+import { internal } from "./_generated/api"
 import {
   internalMutation,
   internalQuery,
@@ -68,11 +69,219 @@ export const upsertActivities = internalMutation({
       const { created } = await upsertOne(ctx, activity, now)
       recordBatch(result, created)
     }
+    const keys = signerKeys(args.activities)
+    if (keys.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.activities.refreshSignerCounts, { keys })
+    }
     return result
   },
 })
 
+// --- co-signers -----------------------------------------------------------
+
+/**
+ * One document's signatures of one kind in one period — the unit a signer
+ * count is recomputed over.
+ */
+const signerKeyFields = {
+  wahlperiode: v.number(),
+  documentNumber: v.string(),
+  aktivitaetsart: v.string(),
+}
+
+export const signerKey = v.object(signerKeyFields)
+
+export type SignerKey = ObjectType<typeof signerKeyFields>
+
+/**
+ * Rows a single recount transaction may read before it hands the remaining
+ * documents to a fresh one. Half of Convex's 32 000 documents-read limit, so
+ * the one document that pushes past it (at most `MAX_SIGNER_ROWS + 1` more)
+ * still lands well inside.
+ */
+export const SIGNER_READ_BUDGET = 16_000
+
+/**
+ * Rows read per document before the count is given up as not a co-signature.
+ * A weekly `Schriftliche Fragen` Drucksache — the largest legitimate container
+ * — carries a few hundred `Frage` rows; no co-signed paper approaches this.
+ */
+export const MAX_SIGNER_ROWS = 1000
+
+/**
+ * The distinct `(period, document, kind)` triples a batch touched.
+ *
+ * Only rows with a document number: a null or absent one means a
+ * Plenarprotokoll (every speaker that day shares it) or a row not yet re-read,
+ * and neither has co-signers to count.
+ */
+export function signerKeys(
+  rows: ReadonlyArray<{
+    wahlperiode: number
+    documentNumber?: string | null
+    aktivitaetsart: string
+  }>,
+): SignerKey[] {
+  const seen = new Map<string, SignerKey>()
+  for (const row of rows) {
+    if (!row.documentNumber) continue
+    const key = {
+      wahlperiode: row.wahlperiode,
+      documentNumber: row.documentNumber,
+      aktivitaetsart: row.aktivitaetsart,
+    }
+    seen.set(JSON.stringify(key), key)
+  }
+  return [...seen.values()]
+}
+
+/**
+ * The signer count each row of one document should carry.
+ *
+ * Distinct MPs, not rows: a re-ingested Aktivität with a changed id is a
+ * second row for the same signature (lib/feed-grouping.ts names the case), and
+ * counting it would hand every co-signer a smaller share for it. Split by
+ * chamber, so a Bundesrat row could never dilute a Bundestag document's count
+ * should the two id spaces ever collide.
+ */
+export function signerCountsFor(
+  rows: ReadonlyArray<{ mpInternalId: string; chamber?: "BT" | "BR" }>,
+): Map<string, number> {
+  const signers = new Map<string, Set<string>>()
+  for (const row of rows) {
+    const chamber = row.chamber ?? "BT"
+    const set = signers.get(chamber) ?? new Set<string>()
+    set.add(row.mpInternalId)
+    signers.set(chamber, set)
+  }
+  return new Map([...signers.entries()].map(([chamber, set]) => [chamber, set.size]))
+}
+
+/** Recounts one document and patches the rows whose stored count is stale.
+ * Returns the rows read and patched, so a caller can stay inside its budget. */
+async function recountDocument(
+  ctx: MutationCtx,
+  key: SignerKey,
+): Promise<{ read: number; patched: number }> {
+  const rows = await ctx.db
+    .query("activities")
+    .withIndex("by_wahlperiode_and_documentNumber_and_aktivitaetsart", (q) =>
+      q
+        .eq("wahlperiode", key.wahlperiode)
+        .eq("documentNumber", key.documentNumber)
+        .eq("aktivitaetsart", key.aktivitaetsart),
+    )
+    .take(MAX_SIGNER_ROWS + 1)
+  if (rows.length > MAX_SIGNER_ROWS) {
+    // No co-signed paper has two thousand signatories; this is a document
+    // used as a container for individual records, and a count over it would
+    // be a claim about co-signing the source does not make.
+    return { read: rows.length, patched: 0 }
+  }
+  const counts = signerCountsFor(rows)
+  let patched = 0
+  for (const row of rows) {
+    const count = counts.get(row.chamber ?? "BT")
+    if (count !== undefined && row.signerCount !== count) {
+      await ctx.db.patch(row._id, { signerCount: count })
+      patched++
+    }
+  }
+  return { read: rows.length, patched }
+}
+
+/**
+ * Recomputes `signerCount` for the documents a batch touched.
+ *
+ * Scheduled by `upsertActivities` rather than run inside it, for two reasons.
+ * Cost: the upsert already spends a read and a write per row, and the recount
+ * reads every sibling of every touched document — together they could cross
+ * the transaction limit on a batch of large documents. Contention: a separate
+ * transaction keeps the ingestion write from conflicting with a concurrent
+ * recount of the same document.
+ *
+ * Stops at `SIGNER_READ_BUDGET` rows and reschedules the documents it did not
+ * reach, so any number of keys finishes without one transaction growing past
+ * the limit. Idempotent: recounting a document twice patches nothing the
+ * second time.
+ */
+export const refreshSignerCounts = internalMutation({
+  args: { keys: v.array(signerKey) },
+  returns: v.object({ documents: v.number(), patched: v.number(), remaining: v.number() }),
+  handler: async (ctx, args) => {
+    let read = 0
+    let patched = 0
+    let done = 0
+    for (const key of args.keys) {
+      if (read >= SIGNER_READ_BUDGET) break
+      const result = await recountDocument(ctx, key)
+      read += result.read
+      patched += result.patched
+      done++
+    }
+    const rest = args.keys.slice(done)
+    if (rest.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.activities.refreshSignerCounts, { keys: rest })
+    }
+    return { documents: done, patched, remaining: rest.length }
+  },
+})
+
+/**
+ * The migration for rows ingested before `signerCount` existed — one page of
+ * one period per call, resumable from the returned cursor.
+ *
+ * Reads a page of the period's activities, collects the documents on it and
+ * schedules their recount (`refreshSignerCounts`, which owns the read budget).
+ * A document spanning two pages is recounted twice, which is idempotent.
+ *
+ * Rows with no `documentNumber` are skipped: they gain one when the activity
+ * stream is re-read in full (`bundestrack resync-activities`), and that
+ * re-read schedules their recount itself. So the order is resync first, then
+ * this to `isDone` — which catches any document none of whose rows was posted
+ * after the recount shipped.
+ */
+export const backfillSignerCounts = internalMutation({
+  args: {
+    wahlperiode: v.number(),
+    cursor: v.union(v.null(), v.string()),
+    numItems: v.optional(v.number()),
+  },
+  returns: v.object({ continueCursor: v.string(), isDone: v.boolean(), documents: v.number() }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("activities")
+      .withIndex("by_wahlperiode_and_date", (q) => q.eq("wahlperiode", args.wahlperiode))
+      .paginate({ cursor: args.cursor, numItems: pageLimit(args.numItems, 500) })
+    const keys = signerKeys(page.page)
+    if (keys.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.activities.refreshSignerCounts, { keys })
+    }
+    return { continueCursor: page.continueCursor, isDone: page.isDone, documents: keys.length }
+  },
+})
+
 // --- scoring --------------------------------------------------------------
+
+/**
+ * `bucketFor`, for a stored activity row — the one call the scorer makes.
+ *
+ * ⚠ A Bundesrat row is **not** Bundestag work, whatever its kind says. DIP
+ * files a minister's Bundesrat speech as `Rede`, which `bucketFor` would send
+ * straight to `speeches`; counting it there would credit an office holder with
+ * Bundestag speaking for words said in the other chamber. So a `BR` row goes
+ * to `other` — counted and visible in the census, scored at nothing — until
+ * the "Regierungsarbeit im Parlament" area gives it a home (ENG-369). A
+ * minimal guard on purpose: the score redesign belongs to ENG-368. Absent
+ * `chamber` means the Bundestag — every row stored before ENG-366.
+ */
+export function bucketForActivity(row: {
+  aktivitaetsart: string
+  chamber?: "BT" | "BR"
+}): ActivityBucket {
+  if (row.chamber === "BR") return "other"
+  return bucketFor(row.aktivitaetsart)
+}
 
 /**
  * One MP's activities in a window, as (date, score bucket) pairs.
@@ -106,7 +315,9 @@ export async function activityDates(
         .lte("date", to),
     )
     .collect()
-  return rows.map((row) => ({ date: row.date, bucket: bucketFor(row.aktivitaetsart) }))
+  // `bucketForActivity`, not `bucketFor`: a Bundesrat row must not count as
+  // Bundestag speaking (ENG-366).
+  return rows.map((row) => ({ date: row.date, bucket: bucketForActivity(row) }))
 }
 
 /** One MP's activities in a window, tallied by score bucket. The `other`

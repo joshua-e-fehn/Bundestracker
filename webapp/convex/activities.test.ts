@@ -1,0 +1,246 @@
+import { describe, expect, test } from "bun:test"
+import { BUNDESRAT_REFERENCE, scoreEvent, scoreGroup } from "../lib/feed-scoring"
+import { DEFAULT_WEIGHTS } from "../lib/scoring"
+import {
+  activityDates,
+  bucketForActivity,
+  MAX_SIGNER_ROWS,
+  refreshSignerCounts,
+  SIGNER_READ_BUDGET,
+  signerCountsFor,
+  signerKeys,
+} from "./activities"
+import { recordingCtx } from "./lib/readRecorder.testing"
+import schema, { activityInput } from "./schema"
+
+/**
+ * Bundesrat rows (ENG-366) and the co-signer count (ENG-368's data support).
+ *
+ * Two properties carry the weight here. A Bundesrat speech must never be
+ * counted as Bundestag speaking — DIP files it as `Rede`, which `bucketFor`
+ * alone would send straight to `speeches`. And `signerCount` must be the number
+ * of distinct MPs on one document of one kind, maintained by Convex, never
+ * posted by the pipeline.
+ */
+
+type Row = Record<string, unknown> & { _id: string }
+
+/** A fake `MutationCtx`: the read recorder's `db`, plus `patch` and a
+ * scheduler that records what it was asked to run. */
+function mutationCtx(tables: Record<string, Row[]>) {
+  const { ctx, cost } = recordingCtx(tables)
+  const patches: Array<{ id: string; fields: Record<string, unknown> }> = []
+  const scheduled: unknown[] = []
+  const db = ctx.db as unknown as Record<string, unknown>
+  db.patch = async (id: string, fields: Record<string, unknown>) => {
+    patches.push({ id, fields })
+    for (const rows of Object.values(tables)) {
+      const row = rows.find((candidate) => candidate._id === id)
+      if (row) Object.assign(row, fields)
+    }
+  }
+  const mutation = {
+    db,
+    scheduler: {
+      runAfter: async (_delay: number, _fn: unknown, args: unknown) => {
+        scheduled.push(args)
+      },
+    },
+  }
+  return { ctx: mutation, cost, patches, scheduled }
+}
+
+type RefreshResult = { documents: number; patched: number; remaining: number }
+const refresh = (
+  refreshSignerCounts as unknown as {
+    _handler: (ctx: unknown, args: unknown) => Promise<RefreshResult>
+  }
+)._handler
+
+function activity(overrides: Partial<Row> & { _id: string }): Row {
+  return {
+    dipAktivitaetId: overrides._id,
+    mpInternalId: "bt-1",
+    aktivitaetsart: "Kleine Anfrage",
+    vorgangId: null,
+    date: "2026-05-01",
+    wahlperiode: 21,
+    description: null,
+    documentNumber: "21/100",
+    ...overrides,
+  }
+}
+
+describe("Bundesrat rows are not Bundestag speaking", () => {
+  test("a Bundesrat `Rede` buckets as other, not speeches", () => {
+    expect(bucketForActivity({ aktivitaetsart: "Rede", chamber: "BR" })).toBe("other")
+    expect(
+      bucketForActivity({ aktivitaetsart: "Rede (zu Protokoll gegeben)", chamber: "BR" }),
+    ).toBe("other")
+  })
+
+  test("an unmarked row is a Bundestag row, bucketed exactly as before", () => {
+    // Every row stored before ENG-366 has no `chamber` at all.
+    expect(bucketForActivity({ aktivitaetsart: "Rede" })).toBe("speeches")
+    expect(bucketForActivity({ aktivitaetsart: "Rede", chamber: "BT" })).toBe("speeches")
+    expect(bucketForActivity({ aktivitaetsart: "Kleine Anfrage" })).toBe("questions")
+  })
+
+  test("the scorer's read applies the guard", async () => {
+    const { ctx } = recordingCtx({
+      activities: [
+        activity({ _id: "a", aktivitaetsart: "Rede", chamber: "BR" }),
+        activity({ _id: "b", aktivitaetsart: "Rede" }),
+      ],
+    })
+    const rows = await activityDates(ctx, "bt-1", 21, "2026-01-01", "2026-12-31")
+    expect(rows.map((row) => row.bucket).sort()).toEqual(["other", "speeches"])
+  })
+})
+
+describe("signer keys", () => {
+  test("one key per document and kind, skipping rows with no document", () => {
+    const keys = signerKeys([
+      { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" },
+      { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" },
+      { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Berichterstattung" },
+      { wahlperiode: 21, documentNumber: null, aktivitaetsart: "Rede" },
+      { wahlperiode: 21, aktivitaetsart: "Antrag" },
+    ])
+    expect(keys).toEqual([
+      { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" },
+      { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Berichterstattung" },
+    ])
+  })
+
+  test("counts distinct MPs, not rows, and keeps the chambers apart", () => {
+    const counts = signerCountsFor([
+      { mpInternalId: "bt-1" },
+      { mpInternalId: "bt-1" }, // a re-ingested row with a new DIP id
+      { mpInternalId: "bt-2", chamber: "BT" },
+      { mpInternalId: "bt-3", chamber: "BR" },
+    ])
+    expect(counts.get("BT")).toBe(2)
+    expect(counts.get("BR")).toBe(1)
+  })
+})
+
+describe("refreshSignerCounts", () => {
+  test("patches every signer of a document with the document's count", async () => {
+    const rows = [
+      activity({ _id: "a", mpInternalId: "bt-1" }),
+      activity({ _id: "b", mpInternalId: "bt-2" }),
+      activity({ _id: "c", mpInternalId: "bt-3", signerCount: 3 }),
+      // Same document, different kind: a rapporteur is not a co-signer.
+      activity({ _id: "d", mpInternalId: "bt-4", aktivitaetsart: "Berichterstattung" }),
+    ]
+    const { ctx, patches, scheduled, cost } = mutationCtx({ activities: rows })
+    const result = await refresh(ctx, {
+      keys: [{ wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" }],
+    })
+
+    expect(result).toEqual({ documents: 1, patched: 2, remaining: 0 })
+    expect(patches.map((p) => p.id).sort()).toEqual(["a", "b"])
+    expect(rows.find((row) => row._id === "d")?.signerCount).toBeUndefined()
+    expect(scheduled).toEqual([])
+    // Bounded by all three key fields, so a big Drucksache's other kinds are
+    // never read.
+    expect(cost.reads[0]?.index).toBe("by_wahlperiode_and_documentNumber_and_aktivitaetsart")
+    expect(cost.reads[0]?.eq.map((bound) => bound.field)).toEqual([
+      "wahlperiode",
+      "documentNumber",
+      "aktivitaetsart",
+    ])
+  })
+
+  test("is idempotent: a second run patches nothing", async () => {
+    const rows = [activity({ _id: "a" }), activity({ _id: "b", mpInternalId: "bt-2" })]
+    const key = { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" }
+    await refresh(mutationCtx({ activities: rows }).ctx, { keys: [key] })
+    const second = mutationCtx({ activities: rows })
+    const result = await refresh(second.ctx, { keys: [key] })
+    expect(result.patched).toBe(0)
+  })
+
+  test("hands documents past the read budget to a fresh transaction", async () => {
+    // One document big enough to spend the whole budget on its own.
+    const big = Array.from({ length: MAX_SIGNER_ROWS }, (_, i) =>
+      activity({ _id: `big-${i}`, mpInternalId: `bt-${i}`, documentNumber: "21/1" }),
+    )
+    const keys = Array.from(
+      { length: Math.ceil(SIGNER_READ_BUDGET / MAX_SIGNER_ROWS) + 2 },
+      () => ({
+        wahlperiode: 21,
+        documentNumber: "21/1",
+        aktivitaetsart: "Kleine Anfrage",
+      }),
+    )
+    const { ctx, scheduled } = mutationCtx({ activities: big })
+    const result = await refresh(ctx, { keys })
+
+    expect(result.remaining).toBeGreaterThan(0)
+    expect(result.documents + result.remaining).toBe(keys.length)
+    expect(scheduled).toHaveLength(1)
+  })
+
+  test("leaves a container document uncounted rather than claiming co-signers", async () => {
+    const rows = Array.from({ length: MAX_SIGNER_ROWS + 1 }, (_, i) =>
+      activity({ _id: `q-${i}`, mpInternalId: `bt-${i}`, aktivitaetsart: "Frage" }),
+    )
+    const { ctx, patches } = mutationCtx({ activities: rows })
+    await refresh(ctx, {
+      keys: [{ wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Frage" }],
+    })
+    expect(patches).toEqual([])
+  })
+})
+
+describe("schema", () => {
+  const fieldsOf = (validator: unknown) =>
+    (validator as { fields: Record<string, { isOptional: string }> }).fields
+
+  test("every field added to the populated activities table is optional", () => {
+    // A new required field on a populated table fails the production deploy.
+    const fields = fieldsOf(schema.tables.activities.validator)
+    for (const name of ["chamber", "documentNumber", "signerCount"]) {
+      expect(fields[name]?.isOptional).toBe("optional")
+    }
+  })
+
+  test("the pipeline can post a chamber and a document number, but not a signer count", () => {
+    const posted = Object.keys(activityInput)
+    expect(posted).toContain("chamber")
+    expect(posted).toContain("documentNumber")
+    expect(posted).not.toContain("signerCount")
+  })
+})
+
+describe("scoreEvent — Bundesrat events (ENG-366)", () => {
+  test("a Bundesrat `Rede` is unscorable with its own reason, not a speech", () => {
+    // DIP calls it `Rede`, the same as a Bundestag speech; only the reference
+    // type tells them apart, and the score measures Bundestag work.
+    expect(
+      scoreEvent({ eventType: "activity", title: "Rede", referenceType: BUNDESRAT_REFERENCE }),
+    ).toEqual({ kind: "unscorable", reason: "bundesrat" })
+  })
+
+  test("the same title from the Bundestag is unchanged", () => {
+    expect(
+      scoreEvent({
+        eventType: "activity",
+        title: "Kleine Anfrage",
+        referenceType: "dipAktivitaet",
+      }),
+    ).toEqual({ kind: "scored", component: "questions", points: DEFAULT_WEIGHTS.questions })
+  })
+
+  test("a group of Bundesrat events has no total", () => {
+    const score = scoreGroup({
+      eventType: "activity",
+      title: "Rede",
+      referenceType: BUNDESRAT_REFERENCE,
+      count: 3,
+    })
+    expect(score.total).toBeNull()
+  })
+})

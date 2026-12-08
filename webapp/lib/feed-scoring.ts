@@ -2,6 +2,20 @@ import { bucketFor, DEFAULT_WEIGHTS, type ScoreComponent, type ScoreWeights } fr
 import type { EventType } from "./taxonomy"
 
 /**
+ * The `referenceType` of a feed event derived from a **Bundesrat** activity
+ * (ENG-366) — a Bundestag member, almost always a government office holder,
+ * speaking in the other chamber.
+ *
+ * Its own reference type rather than `dipAktivitaet`, and filed under the
+ * `activity` catch-all rather than `speech`, so nothing reading the feed by
+ * kind — the "speeches" filter, the per-event score below — mistakes it for
+ * Bundestag speaking. The pipeline mints it (`BUNDESRAT_REFERENCE` in
+ * pipeline/transform.py); the feed labels it and `scoreEvent` declines to
+ * score it.
+ */
+export const BUNDESRAT_REFERENCE = "dipAktivitaetBR"
+
+/**
  * What one feed entry contributed to its member's activity score.
  *
  * ## There is no stored per-event score, and that is not an oversight
@@ -88,6 +102,9 @@ export type UnscorableReason =
   /** An activity kind `bucketFor` does not recognise — `other`. Counted and
    * surfaced rather than dropped, exactly as convex/activities.ts does. */
   | "unrecognised"
+  /** Made in the Bundesrat. Not Bundestag work, so not part of this score —
+   * see `bucketForActivity` in lib/scoring.ts (ENG-366). */
+  | "bundesrat"
 
 /** The minimum an event needs to be scored. Structural rather than importing a
  * component's type, so this module stays free of React and testable on its own —
@@ -95,6 +112,9 @@ export type UnscorableReason =
 export type ScorableEvent = {
   eventType: EventType
   title: string
+  /** Read for one value only: a Bundesrat event is never scored. Optional so
+   * every existing caller keeps compiling and keeps its meaning. */
+  referenceType?: string | null
 }
 
 /**
@@ -129,6 +149,7 @@ const UNSCORABLE_REASONS = new Set([
   "perWord",
   "standing",
   "unrecognised",
+  "bundesrat",
 ] satisfies UnscorableReason[])
 
 function isReason(value: ScoreComponent | UnscorableReason): value is UnscorableReason {
@@ -154,6 +175,11 @@ export function scoreEvent(
   // `activity` catch-all, where it is the sole classifier — reading it for a
   // kind the pipeline already routed would let a title override a decision
   // `event_type_for` made from the same string.
+  // Checked before the title: a Bundesrat event's title is `Rede`, which
+  // would otherwise read as Bundestag speaking.
+  if (event.referenceType === BUNDESRAT_REFERENCE)
+    return { kind: "unscorable", reason: "bundesrat" }
+
   const mapped = COMPONENT_BY_EVENT_TYPE[event.eventType] ?? componentFromTitle(event.title)
 
   return isReason(mapped)

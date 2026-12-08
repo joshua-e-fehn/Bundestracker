@@ -878,7 +878,51 @@ export const activityInput = {
   date: v.string(),
   wahlperiode: v.number(),
   description: v.union(v.null(), v.string()),
+  /**
+   * Which chamber the record was made in. **Absent means `BT`**, because every
+   * row written before ENG-366 came from a `f.zuordnung=BT` query and the
+   * Bundestag is still the default.
+   *
+   * `BR` rows are Bundesrat speeches by Bundestag members — in practice
+   * government office holders speaking for the federal government in the
+   * Bundesrat (87 records for 35 MPs in WP21). They are kept in this table so
+   * the "Regierungsarbeit im Parlament" area (ENG-369) can read them, but they
+   * are **not** Bundestag speaking: `bucketForActivity` in
+   * convex/activities.ts routes them to `other`, never to `speeches`.
+   *
+   * Optional, not nullable-required: the table is populated, and a new
+   * required field would fail the production schema deploy.
+   */
+  chamber: v.optional(v.union(v.literal("BT"), v.literal("BR"))),
+  /**
+   * The Drucksache the activity was published under — DIP
+   * `fundstelle.dokumentnummer`, e.g. `21/1234`. **Null for an activity filed
+   * against a Plenarprotokoll**: every speech in sitting 21/90 shares the number
+   * `21/90`, and "everyone who spoke that day" is not a set of co-signers.
+   * Absent on rows ingested before ENG-368's data support, until the activity
+   * stream is re-read in full (`bundestrack resync-activities`).
+   */
+  documentNumber: v.optional(v.union(v.null(), v.string())),
 }
+
+/**
+ * The N of a 1/N co-signer credit (ENG-368): how many distinct MPs in the same
+ * period and chamber have an activity of the same `aktivitaetsart` on the same
+ * `documentNumber`.
+ *
+ * On the table, **not** in `activityInput`, so the pipeline cannot post it.
+ * Convex maintains it after every batch upsert (`refreshSignerCounts` in
+ * convex/activities.ts): a count computed by the pipeline per batch would be
+ * wrong whenever a document's signatures arrive in two batches, which a
+ * 500-row stream does routinely.
+ *
+ * ⚠ Meaningful for co-signable instruments only (Anfragen, Anträge,
+ * Gesetzentwürfe). A `Schriftliche Fragen` Drucksache collects many MPs'
+ * *individual* questions, so its `Frage` rows count everyone who asked one
+ * that week — the scorer must credit `Frage` at 1, not 1/N. Absent where
+ * `documentNumber` is null or not yet known.
+ */
+export const signerCount = v.optional(v.number())
 
 /**
  * The unified feed — every kind of parliamentary record, in one timeline.
@@ -928,6 +972,55 @@ export const activityEventInput = {
  * measurement and the reasoning.
  */
 export const searchText = v.optional(v.string())
+
+/**
+ * The kind of office a `governmentOffices` row records. Executive offices and
+ * the Bundestag Präsidium share one table because they share one question —
+ * "does this MP hold an office that takes them out of ordinary backbench
+ * work, and since when?" — which is what the office badge and ENG-369 read.
+ *
+ * `praesidium_*` covers the President and Vice Presidents only. The
+ * Alterspräsident presides over one sitting and is not an office in this
+ * sense, so it is not ingested.
+ */
+export const governmentOfficeKind = v.union(
+  v.literal("bundeskanzler"),
+  v.literal("bundesminister"),
+  v.literal("parlamentarischer_staatssekretaer"),
+  v.literal("staatsminister"),
+  v.literal("praesidium_praesident"),
+  v.literal("praesidium_vizepraesident"),
+)
+
+/**
+ * One dated office held by one MP in one period (ENG-367).
+ *
+ * Built by the pipeline from Stammdaten `Ministerium` / `Präsidium`
+ * institutions merged with a checked-in, dated, sourced override file
+ * (pipeline/src/bundestrack/pipeline/government_offices.json), because the Stammdaten dump lags
+ * the cabinet by months — the 2026-04-29 dump missed 14 changes, including the
+ * whole July 2026 reshuffle. The natural key is
+ * `(mpInternalId, wahlperiode, kind, ministry, startDate)`: one person can
+ * hold two offices in one period (Amthor: PStS BMDS, then Staatsminister).
+ */
+export const governmentOfficeInput = {
+  mpInternalId: v.string(),
+  wahlperiode: v.number(),
+  kind: governmentOfficeKind,
+  /** Display title as the source prints it, e.g. `Parlamentarische
+   * Staatssekretärin`. German, because it is a proper office name. */
+  title: v.string(),
+  /** The institution as Stammdaten names it (`Bundeskanzleramt`,
+   * `Bundesministerium der Finanzen`), or null for the Präsidium. */
+  ministry: v.union(v.null(), v.string()),
+  /** ISO `YYYY-MM-DD`. */
+  startDate: v.string(),
+  /** ISO `YYYY-MM-DD`, or null while the office is held. */
+  endDate: v.union(v.null(), v.string()),
+  /** Where the dates come from: `stammdaten:<version>` or the override
+   * file's source citation. */
+  source: v.string(),
+}
 
 /**
  * Computed scores, one row per (MP, Wahlperiode, month).
@@ -1223,12 +1316,26 @@ const schema = defineSchema({
     // One member's declarations — the profile side.
     .index("by_mpInternalId_and_wahlperiode_and_date", ["mpInternalId", "wahlperiode", "date"]),
 
-  activities: defineTable({ ...activityInput, createdAt: v.number() })
+  activities: defineTable({ ...activityInput, signerCount, createdAt: v.number() })
     .index("by_dipAktivitaetId", ["dipAktivitaetId"])
     // The scoring read: one MP's activities inside one period, windowed by
     // date to a month. Prefixes serve the unwindowed and whole-period forms.
     .index("by_mpInternalId_and_wahlperiode_and_date", ["mpInternalId", "wahlperiode", "date"])
-    .index("by_wahlperiode_and_date", ["wahlperiode", "date"]),
+    .index("by_wahlperiode_and_date", ["wahlperiode", "date"])
+    // The co-signer recount: every activity of one kind on one document in
+    // one period. The kind is in the index rather than filtered in memory
+    // because a weekly `Schriftliche Fragen` Drucksache carries hundreds of
+    // `Frage` and `Antwort` rows, and recounting a Kleine Anfrage on it must
+    // not read them.
+    .index("by_wahlperiode_and_documentNumber_and_aktivitaetsart", [
+      "wahlperiode",
+      "documentNumber",
+      "aktivitaetsart",
+    ]),
+
+  governmentOffices: defineTable({ ...governmentOfficeInput, createdAt: v.number() })
+    .index("by_wahlperiode", ["wahlperiode"])
+    .index("by_mpInternalId_and_wahlperiode", ["mpInternalId", "wahlperiode"]),
 
   activityEvents: defineTable({ ...activityEventInput, searchText, createdAt: v.number() })
     // The profile feed, and its type-filtered form. Two indexes rather than one

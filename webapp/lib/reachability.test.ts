@@ -92,6 +92,8 @@ const USAGE_ROOTS: string[] = [
 const ALLOWLIST: Record<string, string> = {
   "auth.getCurrentUser":
     "read by the @convex-dev/better-auth React hooks during session hydration — no static api.auth.getCurrentUser reference exists in the tree",
+  "governmentOffices.getGovernmentOffices":
+    "ENG-367 data layer; its caller is the office badge and the 'Regierungsarbeit im Parlament' area (ENG-369), which ship in the scoring PR — remove this entry when that lands",
   "meta.getVersion":
     "release provenance, read over HTTP by scripts/deploy-prod.sh (a shell script, not scanned) and by the operator per docs/operations/release-and-rollback.md",
   // Two rows used to live below this one — `voteExplanations.getExplanationsByMP`
