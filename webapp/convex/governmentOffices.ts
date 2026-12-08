@@ -11,7 +11,7 @@ import { governmentOfficeInput } from "./schema"
  *
  * An office holder cannot sit on a standing committee and does not file
  * opposition-style initiatives, so a score that treats them as a backbencher
- * ranks them at the bottom for doing their job (report-government.md §0). The
+ * ranks them at the bottom for doing their job (ENG-369 research). The
  * office badge and the "Regierungsarbeit im Parlament" area (ENG-369) both need
  * to know *who held which office when*, to the day — a minister appointed on
  * 29 July is a backbencher for every month before it.
@@ -25,7 +25,7 @@ import { governmentOfficeInput } from "./schema"
  *    including the whole 29 July 2026 reshuffle.
  *  - A checked-in, dated, sourced override file, which corrects the dump against
  *    the official cabinet roster and covers WP19/WP20, whose dumps carry no
- *    `Ministerium` entries at all (report-government.md §6.5).
+ *    `Ministerium` entries at all.
  *
  * The pipeline posts the merged set for a whole period at once; `replace`
  * removes this period's rows the post did not name, so an override that

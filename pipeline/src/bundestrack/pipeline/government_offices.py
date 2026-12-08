@@ -198,7 +198,8 @@ def merge_offices(
     sources: dict[str, dict] = overrides.get("sources", {})
     people = overrides.get("periods", {}).get(str(wahlperiode), [])
     overridden = {person["stammdatenId"]: person for person in people}
-    report = OfficeMerge(overridden_mps=0)
+    report = OfficeMerge()
+    on_roster = resolver.internal_ids()
 
     offices: list[dict] = []
     for mp in resolver.roster():
@@ -213,7 +214,7 @@ def merge_offices(
 
     for stammdaten_id, person in overridden.items():
         internal = resolver.from_stammdaten_id(stammdaten_id)
-        if internal is None or internal not in resolver.internal_ids():
+        if internal is None or internal not in on_roster:
             report.skipped_not_on_roster.append(stammdaten_id)
             continue
         report.overridden_mps += 1

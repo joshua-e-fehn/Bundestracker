@@ -997,8 +997,8 @@ export const governmentOfficeKind = v.union(
  *
  * Built by the pipeline from Stammdaten `Ministerium` / `Präsidium`
  * institutions merged with a checked-in, dated, sourced override file
- * (pipeline/src/bundestrack/pipeline/government_offices.json), because the Stammdaten dump lags
- * the cabinet by months — the 2026-04-29 dump missed 14 changes, including the
+ * (pipeline/src/bundestrack/pipeline/government_offices.json), because the
+ * Stammdaten dump lags the cabinet by months — the 2026-04-29 dump missed 14 changes, including the
  * whole July 2026 reshuffle. The natural key is
  * `(mpInternalId, wahlperiode, kind, ministry, startDate)`: one person can
  * hold two offices in one period (Amthor: PStS BMDS, then Staatsminister).
