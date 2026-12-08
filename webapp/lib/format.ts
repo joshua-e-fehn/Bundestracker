@@ -77,6 +77,19 @@ export function formatScore(value: number, locale: Locale): string {
   }).format(value)
 }
 
+/**
+ * A feed entry's credit towards an area count (lib/feed-scoring.ts): up to two
+ * decimals, because a 1/40 share of a co-signed Anfrage is 0.025 and one
+ * decimal would print it as 0.
+ */
+export function formatCredit(value: number, locale: Locale): string {
+  if (!Number.isFinite(value)) return "—"
+  return new Intl.NumberFormat(intlLocale(locale), {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
 /** A 0…1 rate as a whole percentage. Used for vote participation, which is a
  * rate over *named* ballots only — the caller is responsible for saying so. */
 export function formatPercent(value: number, locale: Locale): string {

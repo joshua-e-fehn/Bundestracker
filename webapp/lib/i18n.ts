@@ -253,7 +253,7 @@ const de = {
   // heading and says what the number actually counts.
   "rankings.board.mostActive": "Aktivste",
   "rankings.board.mostActive.desc":
-    "Gesamter Aktivitätswert der Wahlperiode, gewichtet nach den Standardgewichten.",
+    "Aktivitätswert der Wahlperiode (0–100) mit den Standardgewichten — exakte Plätze, die sich bei nah beieinanderliegenden Werten im Rahmen der Messunsicherheit unterscheiden.",
   "rankings.board.normalised": "Aktivität je Monat im Amt",
   "rankings.board.normalised.desc":
     "Aktivitätswert geteilt durch die Zeit im Amt. Wer im Lauf der Wahlperiode nachgerückt ist, wird hier nicht mehr an Kolleginnen und Kollegen mit doppelt so langer Amtszeit gemessen.",
@@ -367,7 +367,7 @@ const de = {
     "Die Reihenfolge hier ist eine Zählung, keine Bewertung. Was zählbar ist, hängt von der Rolle im Bundestag ab: Kabinett und Fraktionsführung bringen wenige eigene Anträge ein, die Opposition dominiert die schriftlichen Anfragen, ein Ausschussvorsitz erzeugt keine namentlich zurechenbare Aktivität. Ältere Wahlperioden bringen weniger maschinenlesbare Quellen mit — die Hinweise unten unter dem jeweiligen Board benennen die genauen Grenzen.",
 
   "rankings.scoreExplainer":
-    "Der Aktivitätswert ist eine gewichtete Summe messbarer Vorgänge. Die Gewichtung ist eine Setzung, keine Wertung — jede Komponente ist einzeln ausgewiesen.",
+    "Der Aktivitätswert ist der gewichtete Mittelwert aus vier Perzentilen — Reden, Ausschussarbeit, eigene Initiativen, Abstimmungen. Die Gewichte sind eine Abwägung, kein Datenergebnis; jeder Bereich ist einzeln ausgewiesen. Nah beieinanderliegende Plätze unterscheiden sich im Rahmen der Messunsicherheit.",
 
   // --- activity feed ------------------------------------------------------
 
@@ -398,25 +398,28 @@ const de = {
   // `formatScore`, so the sign lives in the string rather than in the number —
   // a contribution is always an addition, and "+" says so without implying a
   // change over time the way `formatDelta` would.
-  "feed.score.total": "+{points} Punkte",
+  "feed.score.total": "+{points}",
   // The arithmetic behind the total, so the figure can be checked rather than
   // trusted. Every member of a group scores the same — the grouping key
   // contains both fields the score reads — which is what makes this a
   // multiplication rather than a sum. See lib/feed-scoring.ts.
   "feed.score.perMember": "{count} × {points}",
-  "feed.score.label": "Beitrag zum Aktivitätswert",
+  "feed.score.label":
+    "Anrechnung im Bereich Initiativen bzw. Ausschussarbeit (1/N je Mitunterzeichnung)",
   // Shown instead of a figure. Naming the limit rather than printing a dash:
   // each is a case where the score exists but cannot be apportioned to one
   // record, which is a different claim from "scored zero".
-  "feed.score.unscorable": "Kein Einzelwert",
+  "feed.score.unscorable": "Keine Einzelanrechnung",
   "feed.score.reason.rate":
-    "Die Abstimmungsteilnahme ist eine Quote über alle namentlichen Abstimmungen, kein Wert je Abstimmung — ein einzelner Eintrag trägt keinen eigenen Betrag.",
+    "Die Abstimmungsteilnahme ist eine Quote über alle namentlichen Abstimmungen — ein einzelner Eintrag trägt keinen eigenen Betrag.",
   "feed.score.reason.perWord":
-    "Reden werden nach Wortzahl gewichtet, nicht je Beitrag. Die Wortzahl steht am Redebeitrag selbst, nicht an diesem Eintrag.",
+    "Reden zählen nach gesprochenen Wörtern. Die Wortzahl steht am Redebeitrag selbst, nicht an diesem Eintrag.",
   "feed.score.reason.standing":
-    "Ausschussarbeit zählt als Sitz, nicht als datiertes Ereignis — es gibt keinen Wert je Eintrag.",
+    "Ausschusssitze zählen nicht; Ausschussarbeit wird über Berichterstattungen gemessen.",
+  "feed.score.reason.notCounted":
+    "Zusatzfragen und Antworten der Regierung zählen nicht als eigene Initiative.",
   "feed.score.reason.unrecognised":
-    "Diese Aktivitätsart ist in der Gewichtung noch nicht erfasst. Sie wird gezählt und ausgewiesen, statt still mit null zu gewichten.",
+    "Diese Aktivitätsart ist im Aktivitätswert noch nicht eingeordnet. Sie wird gezählt und ausgewiesen, statt still mit null zu werten.",
   "feed.score.reason.bundesrat":
     "Im Bundesrat, nicht im Bundestag gesprochen. Der Aktivitätswert misst Arbeit im Bundestag, daher zählt dieser Eintrag dort nicht.",
 
@@ -424,17 +427,18 @@ const de = {
 
   "feed.sort.label": "Sortieren",
   "feed.sort.chronological": "Neueste zuerst",
-  "feed.sort.score": "Höchster Wert zuerst",
+  "feed.sort.score": "Größte Anrechnung zuerst",
   // The honest boundary of a client-side sort over a cursor-paginated feed:
   // it orders what has been loaded, not the period. Stated rather than implied,
   // because a sorted list looks complete.
   "feed.sort.loadedOnly":
     "Sortiert und filtert die bereits geladenen Einträge — nicht die gesamte Wahlperiode. „Mehr laden“ holt weitere.",
-  "feed.filter.minScore": "Mindestwert",
+  "feed.filter.minScore": "Mindestanrechnung",
   // Rows without an apportionable value are kept when the threshold is zero and
   // dropped above it — they cannot be compared against a number. Said out loud,
   // since silently hiding votes and speeches would look like missing data.
-  "feed.filter.minScoreNote": "Einträge ohne Einzelwert werden ab einem Mindestwert ausgeblendet.",
+  "feed.filter.minScoreNote":
+    "Einträge ohne Einzelanrechnung werden ab einer Mindestanrechnung ausgeblendet.",
   "feed.filter.hidden": "{count} ausgeblendet",
 
   "event.motion": "Antrag",
@@ -773,7 +777,7 @@ const de = {
     "{count} Monate sind noch nicht bewertet: Die nächtliche Berechnung erfasst nur den laufenden Monat. Ein Wert von 0 bedeutet dort „noch nicht berechnet“, nicht „keine Aktivität“.",
 
   "trends.caveat.score":
-    "Der Aktivitätswert ist eine gewichtete Summe — die Gewichtung ist eine Setzung, keine Wertung. Ein Monat ohne Sitzungswoche fällt niedrig aus, ohne dass jemand weniger gearbeitet hätte.",
+    "Der Monatswert ist der gewichtete Mittelwert der vier Bereichs-Perzentile in diesem Monat, gemessen an allen Abgeordneten, die ihn zur Hälfte im Amt waren. Ein Monat ohne Sitzungswoche sagt wenig — die Vergleichsgruppe hatte dann ebenfalls kaum Gelegenheit.",
   "trends.caveat.namedVotes":
     "Nur namentliche Abstimmungen. Ein Monat ohne Balken ist fast immer ein Monat ohne namentliche Abstimmung — nicht einer ohne Abstimmungen.",
   // Not optional on this chart. Berichte sind in der gemessenen Praxis selten
@@ -794,6 +798,36 @@ const de = {
   "score.none": "Für diese Wahlperiode wurde noch kein Aktivitätswert berechnet.",
   "score.customised": "Mit eigenen Gewichtungen berechnet.",
   "score.defaultWeights": "Mit den Standardgewichtungen berechnet.",
+  "score.area.speaking": "Reden",
+  "score.area.committee": "Ausschussarbeit",
+  "score.area.initiatives": "Eigene Initiativen",
+  "score.area.voting": "Abstimmungen",
+  "score.area.speaking.measures":
+    "Im Plenum gesprochene Wörter je Monat im Amt — Debattenreden, Kurzinterventionen, Zwischenfragen, Fragestunde und Regierungsbefragung. Zu Protokoll gegebene Reden und Erklärungen nach § 31 zählen nicht, weil sie nicht gesprochen wurden. Vergleich mit dem ganzen Plenum.",
+  "score.area.committee.measures":
+    "Berichterstattungen je Monat im Amt, geteilt durch den Durchschnitt der eigenen Fraktion: Jede Fraktion stellt je Vorlage eine Berichterstatterin, kleine Fraktionen verteilen das auf weniger Köpfe. Ausschussvorsitzende erhalten einen festen Ausgleich von 0,125 Berichterstattungen je Monat, weil der Vorsitz Berichterstattung ersetzt. Sitze zählen nicht.",
+  "score.area.initiatives.measures":
+    "Anfragen, Anträge, Entschließungs- und Änderungsanträge und Gesetzentwürfe, jeweils mit 1/N Anteil bei N Unterzeichnenden, plus jede eigene Frage (schriftlich, mündlich, Regierungsbefragung) mit 1; Zusatzfragen zählen nicht. Verglichen wird innerhalb der eigenen Fraktion — Koalitionsabgeordnete reichen kaum eigene Initiativen ein. Wo diese Einträge wenig über die Person aussagen, wird der Wert teilweise aus den anderen Bereichen geschätzt (siehe unten).",
+  "score.area.voting.measures":
+    "Anteil der namentlichen Abstimmungen, an denen teilgenommen wurde; Enthaltung zählt als Teilnahme. Abstimmungen mit veröffentlichtem gesetzlichem Mutterschutz zählen weder mit noch gegen.",
+  "score.areaPercentile": "Perzentil {value}",
+  "score.areaWeight": "Gewicht {value} %",
+  "score.estimated": "geschätzt – zu rund {share} % aus eigenen Einträgen",
+  "score.estimatedHint":
+    "Die Einträge dieser Fraktion sagen wenig über einzelne Abgeordnete aus (Zuverlässigkeit {reliability}). Der Wert mischt deshalb das eigene Perzentil mit einer Schätzung aus den anderen drei Bereichen.",
+  "score.provisional": "vorläufig",
+  "score.provisionalHint":
+    "Im ersten Jahr einer Wahlperiode ist die Zuverlässigkeit der Initiativen noch kaum zu bestimmen; die Werte können sich deutlich verschieben.",
+  "score.rank": "Platz {rank} von {count}",
+  "score.rankNoise":
+    "Nah beieinanderliegende Plätze unterscheiden sich im Rahmen der Messunsicherheit.",
+  "score.notFinalised":
+    "Dieser Wert wurde noch nach der alten Methode berechnet und wird bei der nächsten Neuberechnung ersetzt.",
+  "score.office.government": "Regierungsamt",
+  "score.office.praesidium": "Präsidium",
+  "score.office.hint":
+    "Gemessen am selben Vergleichsfeld wie alle anderen, aber nicht Teil davon. Regierungsarbeit hinterlässt kaum Einträge in diesen vier Bereichen; die Person erscheint deshalb nie unter den am wenigsten Aktiven.",
+  "score.outOfScale": "von 100",
   "score.component.motions": "Anträge",
   "score.component.speeches": "Redebeiträge (Wörter)",
   "score.component.questions": "Anfragen",
@@ -808,14 +842,14 @@ const de = {
   "score.caveat.namedVotes":
     "Abstimmungsteilnahme umfasst nur namentliche Abstimmungen. Alle übrigen Abstimmungen werden nicht personenbezogen protokolliert.",
   "score.caveat.committees":
-    "Ausschussdaten liegen nur für die laufende Wahlperiode vor; für frühere Perioden ist der Wert 0, weil nichts veröffentlicht wurde.",
+    "Ausschussarbeit wird über Berichterstattungen gemessen, je Fraktion auf deren Durchschnitt bezogen. Sitze zählen nicht; ein Ausschussvorsitz erhält einen festen Ausgleich, der nur für die laufende Wahlperiode vorliegt.",
   "score.caveat.speechWords":
-    "Redebeiträge werden nach Wörtern gewichtet, nicht nach Anzahl der Wortmeldungen.",
+    "Gezählt werden im Plenum gesprochene Wörter je Monat im Amt — auch in Fragestunde und Regierungsbefragung —, nicht zu Protokoll gegebene Reden.",
 
   // --- weight controls ---
   "weights.title": "Eigene Gewichtungen",
   "weights.description":
-    "Passen Sie die Gewichtung jeder Komponente an. Der Wert wird sofort neu berechnet.",
+    "Verschieben Sie das Gewicht der vier Bereiche. Die Perzentile bleiben, wie sie sind; nur ihre Mischung ändert sich.",
   "weights.signInCta": "Anmelden, um eigene Gewichtungen zu speichern",
   "weights.signInHint":
     "Sie können die Regler auch ohne Konto ausprobieren — gespeichert werden sie nur mit Anmeldung.",
@@ -885,6 +919,8 @@ const de = {
   "settings.weights.usingCustom": "Es sind eigene Gewichtungen gespeichert.",
   "settings.weights.clear": "Gespeicherte Gewichtungen löschen",
   "settings.weights.cleared": "Gelöscht — es gelten wieder die Standardwerte.",
+  "settings.weights.legacy":
+    "Ihre gespeicherten Gewichtungen gehörten zur alten Berechnung mit sieben Komponenten und gelten nicht mehr. Es werden die Standardgewichte verwendet, bis Sie neue speichern.",
   "settings.language.title": "Sprache",
   "settings.language.description":
     "Die Sprache dieser Seite. Sie wird im Browser gespeichert und mit einem Konto zusätzlich dort — so folgt sie Ihnen auf ein anderes Gerät.",
@@ -1377,19 +1413,19 @@ const de = {
   "protokoll.chapter3Number": "Kapitel drei",
   "protokoll.chapter3Title": "Wie wir messen",
   "protokoll.chapter3Standfirst":
-    "Sieben Größen, jede mit einem Gewicht, aufsummiert zu einer Zahl. Die Gewichtung ist eine Setzung — deshalb steht sie hier offen, statt hinter dem Ergebnis zu verschwinden.",
+    "Vier Bereiche, jeder als Perzentil im Vergleich zu den Kolleg:innen, gemischt zu einer Zahl. Die Gewichte sind eine Abwägung — deshalb stehen sie hier offen, statt hinter dem Ergebnis zu verschwinden.",
   // The thesis of the whole page, and currently invisible on the home page: the
   // seven components collapse into one number, and the number can be taken back
   // apart. That is what makes the measure inspectable rather than a verdict.
   "protokoll.chapter3Collapse":
-    "Sieben Komponenten, eine Zahl — und jederzeit wieder in ihre Bestandteile zerlegbar.",
-  "protokoll.chapter3Example": "Beispielrechnung mit den Standardgewichtungen",
+    "Vier Perzentile, eine Zahl — und jederzeit wieder in ihre Bestandteile zerlegbar.",
+  "protokoll.chapter3Example": "Beispielrechnung mit den Standardgewichten",
   // The three structural limits from lib/scoring.ts, stated as part of the
   // argument rather than as a footnote under it. No weighting fixes any of
   // them, which is exactly why they belong in the chapter that explains the
   // weighting.
   "protokoll.chapter3Limits":
-    "Drei Grenzen bleiben, unabhängig von jeder Gewichtung: Abstimmungsteilnahme umfasst nur namentliche Abstimmungen, Ausschussdaten liegen nur für die laufende Wahlperiode vor, und Redebeiträge werden nach Wörtern gezählt, nicht nach Wortmeldungen. Ein niedriger Wert heißt „wenig erfasst“, nie „wenig gearbeitet“.",
+    "Grenzen bleiben, unabhängig von jeder Gewichtung: Wahlkreisarbeit, Arbeitsgruppen der Fraktion und Gespräche mit Ministerien hinterlassen keine öffentlichen Einträge; Abstimmungen sind nur namentliche Abstimmungen. Ein niedriger Wert heißt „wenig erfasst“, nie „wenig gearbeitet“.",
 
   "protokoll.chapter4Number": "Kapitel vier",
   "protokoll.chapter4Title": "Wer ist aktiv?",
@@ -1576,7 +1612,7 @@ const de = {
   "parties.metric.score": "Aktivitätswert",
   "parties.metric.score.short": "Wert",
   "parties.metric.score.desc":
-    "Gewichtete Summe aller messbaren Vorgänge, im Durchschnitt je bewertetem Mandat.",
+    "Mittelwert der Aktivitätswerte (0–100, Perzentil-Skala) je bewertetem Mandat.",
   "parties.metric.motions": "Anträge",
   "parties.metric.motions.short": "Anträge",
   "parties.metric.motions.desc":
@@ -1607,7 +1643,7 @@ const de = {
   "parties.metric.reports.desc": "Berichte je Mandat — die dünnste der neun Kennzahlen.",
 
   "parties.caveat.score":
-    "Der Aktivitätswert ist eine gewichtete Summe; die Gewichtung ist eine Setzung, keine Wertung. Ein Fraktionsdurchschnitt erbt diese Setzung.",
+    "Der Aktivitätswert misst jedes Mandat am Vergleichsfeld aller Hinterbänkler:innen; Initiativen innerhalb der eigenen Fraktion. Ein Fraktionsdurchschnitt nahe 50 heißt „wie der Durchschnitt“, nicht „halb so aktiv“. Die Gewichte sind eine Abwägung, keine Wertung.",
   // §9 puts fraktionslos at 3 seats against CDU/CSU's 209. One busy independent
   // moves that mean by a third. Shown anyway — an MP with no group holds a
   // seat, the same call SEATING_ORDER makes — with the warning beside it.
@@ -1843,24 +1879,23 @@ const de = {
   // --- 1. Was gezählt wird ---
   "about.tracks.title": "Was gezählt wird",
   "about.tracks.body":
-    "Der Aktivitätswert ist eine gewichtete Summe aus sieben Komponenten. Die Gewichtung ist eine Setzung, keine Wertung: Die sieben Größen werden in verschiedenen Einheiten gemessen — Wörter, Dokumente, Sitze, eine Quote — und die Gewichte sind die Umrechnungsfaktoren, die sie auf eine Skala bringen. Sie sind einstellbar; angemeldete Leser:innen speichern eigene.",
-  "about.tracks.column.component": "Komponente",
+    "Der Aktivitätswert ist ein Wert von 0 bis 100: der gewichtete Mittelwert aus vier Bereichen. In jedem Bereich steht ein Perzentil — „aktiver als X % des Vergleichsfelds“, je Monat im Amt. Das Vergleichsfeld sind die Fraktionsmitglieder mit mindestens sechs Monaten im Amt, ohne Regierungsamt und ohne Präsidium; in einer laufenden Wahlperiode nur die amtierenden. Alle anderen — auch Minister:innen — werden an diesem Feld gemessen, gehören aber nicht dazu.",
+  "about.tracks.column.component": "Bereich",
   "about.tracks.column.measures": "Gemessen wird",
   "about.tracks.column.weight": "Standardgewicht",
-  "about.tracks.measures.motions":
-    "Anträge und Entschließungsanträge, aus den DIP-Aktivitäten der Abgeordneten.",
-  "about.tracks.measures.speeches":
-    "Im Plenum gesprochene Wörter, aus dem Protokoll-XML — nicht die Anzahl der Wortmeldungen.",
-  "about.tracks.measures.questions": "Kleine und Große Anfragen an die Bundesregierung.",
-  "about.tracks.measures.reports":
-    "Berichte, aus denselben DIP-Aktivitäten. Die dünnste der sieben Komponenten.",
-  "about.tracks.measures.voteParticipation":
-    "Anteil der namentlichen Abstimmungen, an denen abgestimmt wurde. Enthaltung zählt als Teilnahme.",
-  "about.tracks.measures.committees": "Ausschussmitgliedschaften der laufenden Wahlperiode.",
-  "about.tracks.measures.billSponsorships": "Mitgezeichnete Gesetzentwürfe.",
   // Der Grund, warum die Gewichte überhaupt sichtbar sind.
   "about.tracks.weightsNote":
-    "Die Gewichte sind der einzige nicht aus den Daten abgeleitete Teil der Berechnung. Sie stehen deshalb hier, auf jedem Profil neben ihrer Komponente, und lassen sich verändern. Ein Gesamtwert ohne seine Bestandteile wäre ein Urteil; mit ihnen ist er eine Rechnung.",
+    "Die Gewichte sind eine Abwägung nach geschätztem Arbeitsaufwand, kein Datenergebnis; keine Gewichtung lässt sich über Regierungen hinweg als politisch neutral belegen. Abstimmungen zählen bewusst wenig: Die Teilnahme liegt fast überall nahe 100 %, und die Koalition ist häufiger anwesend, weil ihre Mehrheit es verlangt. Die Gewichte stehen deshalb offen hier und lassen sich verändern.",
+  "about.tracks.reliability.title": "Wie verlässlich die Initiativen sind",
+  "about.tracks.reliability.body":
+    "Für jede Fraktion wird gemessen, wie gut sich die Initiativen ihrer Mitglieder in ungeraden und geraden Kalendermonaten decken (Split-Half-Zuverlässigkeit r). Bei r unter 0,8 gilt der Bereich als „geschätzt“: Der Wert besteht dann zu r aus dem eigenen Perzentil und zum Rest aus einer Schätzung aus den anderen drei Bereichen. Es gibt keine Schwelle und keine Koalitionsliste — eine Fraktion, deren Mitglieder kaum eigene Initiativen einreichen, erhält aus ihren eigenen Daten ein niedriges r.",
+  "about.tracks.reliability.column": "Zuverlässigkeit r",
+  "about.tracks.reliability.none":
+    "Für diese Wahlperiode wurde noch keine Zuverlässigkeit berechnet.",
+  "about.tracks.reliability.reference": "Vergleichsfeld: {count} Abgeordnete.",
+  "about.tracks.notSeen.title": "Was der Wert nicht sieht",
+  "about.tracks.notSeen.body":
+    "Abgeordnete berichten, dass die Hälfte bis vier Fünftel ihrer Zeit auf Wahlkreis, Fraktion und ihre Arbeitsgruppen, Gespräche mit Ministerien und Verbänden, Partei, Medien und Büroarbeit entfallen. Nichts davon hinterlässt einen öffentlichen Eintrag je Person. Ebenso wenig die Arbeit in einem Ministerium: Regierungsmitglieder werden mit einem Hinweis gezeigt und nie unter den am wenigsten Aktiven. Nah beieinanderliegende Plätze unterscheiden sich im Rahmen der Messunsicherheit.",
   "about.tracks.viewRankings": "Zur Rangliste",
 
   // --- 2. Was der Wert nicht erfasst ---
@@ -2579,7 +2614,7 @@ const en: Dictionary = {
 
   "rankings.board.mostActive": "Most active",
   "rankings.board.mostActive.desc":
-    "Total activity score for the electoral period, under the default weights.",
+    "Activity score for the electoral period (0–100) under the default weights — exact ranks, which differ within measurement noise where values are close.",
   "rankings.board.normalised": "Activity per month in office",
   "rankings.board.normalised.desc":
     "Activity score divided by time in office. A member who took their seat part-way through the electoral period is no longer measured against colleagues with twice the exposure.",
@@ -2664,7 +2699,7 @@ const en: Dictionary = {
     "The order here is a tally, not a verdict. What can be counted depends on the role in the Bundestag: cabinet members and group leaders table few motions themselves, the opposition dominates the written questions, and chairing a committee produces no per-member record. Earlier electoral periods carry fewer machine-readable sources — the notes under each board below name the exact limits.",
 
   "rankings.scoreExplainer":
-    "The activity score is a weighted sum of measurable records. The weighting is a choice, not a verdict — every component is shown separately.",
+    "The activity score is the weighted mean of four percentiles — speaking, committee work, own initiatives, voting. The weights are a value judgement, not a result of the data; every area is shown separately. Ranks close together differ within measurement noise.",
 
   // --- activity feed ------------------------------------------------------
 
@@ -2682,28 +2717,30 @@ const en: Dictionary = {
     "Tabled jointly. The order is the data source's — DIP publishes no distinction between first and co-signatory.",
   "feed.collapseActors": "Show fewer",
 
-  "feed.score.total": "+{points} points",
+  "feed.score.total": "+{points}",
   "feed.score.perMember": "{count} × {points}",
-  "feed.score.label": "Contribution to the activity score",
-  "feed.score.unscorable": "No per-entry value",
+  "feed.score.label": "Credit towards own initiatives or committee work (1/N per co-signature)",
+  "feed.score.unscorable": "No per-entry credit",
   "feed.score.reason.rate":
-    "Vote participation is a rate across all named ballots, not a value per ballot — a single entry carries no amount of its own.",
+    "Voting participation is a rate over all named ballots — a single entry carries no amount of its own.",
   "feed.score.reason.perWord":
-    "Speeches are weighted by word count, not per contribution. The word count belongs to the speech record, not to this entry.",
+    "Speeches count by words spoken. The word count is on the speech itself, not on this entry.",
   "feed.score.reason.standing":
-    "Committee work counts as a seat held, not as a dated event — there is no value per entry.",
+    "Committee seats do not count; committee work is measured by rapporteurships.",
+  "feed.score.reason.notCounted":
+    "Supplementary questions and government answers do not count as own initiatives.",
   "feed.score.reason.unrecognised":
-    "This activity kind is not yet covered by the weighting. It is counted and surfaced rather than silently weighted as zero.",
+    "This kind of activity is not yet classified in the activity score. It is counted and shown rather than silently scored at zero.",
   "feed.score.reason.bundesrat":
     "Spoken in the Bundesrat, not the Bundestag. The activity score measures work in the Bundestag, so this entry does not count towards it.",
 
   "feed.sort.label": "Sort",
   "feed.sort.chronological": "Newest first",
-  "feed.sort.score": "Highest value first",
+  "feed.sort.score": "Largest credit first",
   "feed.sort.loadedOnly":
     "Sorts and filters the entries loaded so far — not the whole electoral period. “Load more” fetches further ones.",
-  "feed.filter.minScore": "Minimum value",
-  "feed.filter.minScoreNote": "Entries with no per-entry value are hidden above a minimum.",
+  "feed.filter.minScore": "Minimum credit",
+  "feed.filter.minScoreNote": "Entries with no per-entry credit are hidden above a minimum.",
   "feed.filter.hidden": "{count} hidden",
 
   "event.motion": "Motion",
@@ -2906,7 +2943,7 @@ const en: Dictionary = {
     "{count} months are not scored yet: the nightly computation covers only the current month. A 0 there means “not computed yet”, not “no activity”.",
 
   "trends.caveat.score":
-    "The activity score is a weighted sum — the weighting is a choice, not a verdict. A month without a sitting week reads low without anyone having done less.",
+    "A month's value is the weighted mean of the four area percentiles in that month, against every MP in office for at least half of it. A month without a sitting week says little — the comparison group had little opportunity too.",
   "trends.caveat.namedVotes":
     "Named ballots only. A month with no bar is almost always a month with no named ballot — not one without votes.",
   "trends.caveat.legislative":
@@ -2922,6 +2959,35 @@ const en: Dictionary = {
   "score.none": "No activity score has been computed for this electoral period yet.",
   "score.customised": "Computed with your own weightings.",
   "score.defaultWeights": "Computed with the default weightings.",
+  "score.area.speaking": "Speaking",
+  "score.area.committee": "Committee work",
+  "score.area.initiatives": "Own initiatives",
+  "score.area.voting": "Voting",
+  "score.area.speaking.measures":
+    "Words spoken in plenary per month in office — debate speeches, short interventions, interposed questions, question time and the government Q&A. Speeches given to the record and § 31 statements do not count, because they were never spoken. Compared with the whole chamber.",
+  "score.area.committee.measures":
+    "Rapporteurships per month in office, divided by the MP's own group's average: each group names one rapporteur per item, so small groups spread that over fewer people. Committee chairs receive a fixed credit of 0.125 rapporteurships per month, because chairing replaces rapporteur work. Seats do not count.",
+  "score.area.initiatives.measures":
+    "Minor and major interpellations, motions, resolutions, amendments and bills, each at a 1/N share for N signatories, plus every own question (written, oral, government Q&A) at 1; supplementary questions do not count. Compared within the MP's own group — coalition MPs file few initiatives of their own. Where these records say little about the individual, the value is partly estimated from the other areas (see below).",
+  "score.area.voting.measures":
+    "Share of named ballots the MP took part in; abstaining counts as taking part. Ballots with published statutory maternity leave count neither for nor against.",
+  "score.areaPercentile": "Percentile {value}",
+  "score.areaWeight": "Weight {value} %",
+  "score.estimated": "estimated — about {share} % from own records",
+  "score.estimatedHint":
+    "This group's records say little about individual MPs (reliability {reliability}). The value therefore mixes the MP's own percentile with an estimate from the other three areas.",
+  "score.provisional": "provisional",
+  "score.provisionalHint":
+    "In an electoral period's first year the reliability of initiatives can hardly be measured yet; values may shift noticeably.",
+  "score.rank": "Rank {rank} of {count}",
+  "score.rankNoise": "Ranks close together differ within measurement noise.",
+  "score.notFinalised":
+    "This value was computed with the previous method and will be replaced at the next recomputation.",
+  "score.office.government": "Government office",
+  "score.office.praesidium": "Presidium",
+  "score.office.hint":
+    "Measured against the same comparison group as everyone else, but not part of it. Government work leaves few records in these four areas, so this person never appears among the least active.",
+  "score.outOfScale": "of 100",
   "score.component.motions": "Motions",
   "score.component.speeches": "Speeches (words)",
   "score.component.questions": "Questions",
@@ -2933,13 +2999,14 @@ const en: Dictionary = {
   "score.caveat.namedVotes":
     "Voting participation covers recorded (named) votes only. Every other ballot is a show of hands with no per-member record.",
   "score.caveat.committees":
-    "Committee data exists for the current electoral period only; for earlier periods the count is 0 because nothing was published.",
+    "Committee work is measured by rapporteurships, relative to the MP's own group's average. Seats do not count; a committee chair receives a fixed credit, available for the current electoral period only.",
   "score.caveat.speechWords":
-    "Speeches are weighted by words spoken, not by the number of times a member took the floor.",
+    "Counted are words spoken in plenary per month in office — including question time — not speeches given to the record.",
 
   // --- weight controls ---
   "weights.title": "Custom weightings",
-  "weights.description": "Adjust how much each component counts. The score updates immediately.",
+  "weights.description":
+    "Shift the weight of the four areas. The percentiles stay as they are; only their mix changes.",
   "weights.signInCta": "Sign in to save custom weightings",
   "weights.signInHint":
     "You can try the sliders without an account — signing in is what saves them.",
@@ -2970,6 +3037,8 @@ const en: Dictionary = {
   "settings.weights.usingCustom": "Custom weightings are saved.",
   "settings.weights.clear": "Delete saved weightings",
   "settings.weights.cleared": "Deleted — the defaults apply again.",
+  "settings.weights.legacy":
+    "Your saved weightings belonged to the previous seven-component method and no longer apply. The default weights are used until you save new ones.",
   "settings.language.title": "Language",
   "settings.language.description":
     "The language of this site. It is stored in your browser and, with an account, alongside it — so it follows you to another device.",
@@ -3285,12 +3354,12 @@ const en: Dictionary = {
   "protokoll.chapter3Number": "Chapter three",
   "protokoll.chapter3Title": "How we measure",
   "protokoll.chapter3Standfirst":
-    "Seven quantities, each with a weight, summed into one number. The weighting is a choice — so it is stated here rather than disappearing behind the result.",
+    "Four areas, each a percentile against colleagues, mixed into one number. The weights are a value judgement — so they are stated here rather than disappearing behind the result.",
   "protokoll.chapter3Collapse":
-    "Seven components, one number — and it can be taken apart again at any time.",
-  "protokoll.chapter3Example": "Worked example, using the default weightings",
+    "Four percentiles, one number — and it can be taken apart again at any time.",
+  "protokoll.chapter3Example": "Worked example with the default weights",
   "protokoll.chapter3Limits":
-    "Three limits remain whatever the weighting: voting participation covers named ballots only, committee data exists for the current electoral period only, and speeches are counted by words rather than by turns. A low figure means “little recorded”, never “little done”.",
+    "Limits remain whatever the weighting: constituency work, the group's working groups and talks with ministries leave no public record; voting covers named ballots only. A low value means “little recorded”, never “little done”.",
 
   "protokoll.chapter4Number": "Chapter four",
   "protokoll.chapter4Title": "Who is active?",
@@ -3414,8 +3483,7 @@ const en: Dictionary = {
 
   "parties.metric.score": "Activity score",
   "parties.metric.score.short": "Score",
-  "parties.metric.score.desc":
-    "Weighted sum of all measurable records, averaged over scored mandates.",
+  "parties.metric.score.desc": "Mean activity score (0–100, percentile scale) per scored mandate.",
   "parties.metric.motions": "Motions",
   "parties.metric.motions.short": "Motions",
   "parties.metric.motions.desc":
@@ -3446,7 +3514,7 @@ const en: Dictionary = {
   "parties.metric.reports.desc": "Reports per mandate — the thinnest of the nine metrics.",
 
   "parties.caveat.score":
-    "The activity score is a weighted sum; the weighting is a choice, not a verdict. A group average inherits that choice.",
+    "The activity score places each mandate against all backbenchers; initiatives within the MP's own group. A group average near 50 means “like the average”, not “half as active”. The weights are a value judgement, not a verdict.",
   "parties.smallGroupCaveat":
     "A mean over a small group is volatile: with three mandates, one very active member shifts the average by a third. The mandate count therefore sits beside every figure.",
 
@@ -3597,23 +3665,22 @@ const en: Dictionary = {
   // --- 1. What is counted ---
   "about.tracks.title": "What is counted",
   "about.tracks.body":
-    "The activity score is a weighted sum of seven components. The weighting is a choice, not a judgement: the seven are measured in different units — words, documents, seats, a rate — and the weights are the conversion factors that put them on one scale. They are adjustable, and a signed-in reader can save their own.",
-  "about.tracks.column.component": "Component",
+    "The activity score runs from 0 to 100: the weighted mean of four areas. Each area is a percentile — “more active than X % of the comparison group”, per month in office. The comparison group is the members of a parliamentary group with at least six months in office, no government office and no seat on the Presidium; in a running period only sitting members. Everyone else — ministers included — is measured against that group without being part of it.",
+  "about.tracks.column.component": "Area",
   "about.tracks.column.measures": "What is measured",
   "about.tracks.column.weight": "Default weight",
-  "about.tracks.measures.motions":
-    "Motions and resolutions, from each member's DIP activity records.",
-  "about.tracks.measures.speeches":
-    "Words spoken in the chamber, from the protocol XML — not the number of times someone took the floor.",
-  "about.tracks.measures.questions": "Minor and major written questions to the federal government.",
-  "about.tracks.measures.reports":
-    "Reports, from the same DIP activity records. The thinnest of the seven.",
-  "about.tracks.measures.voteParticipation":
-    "Share of named ballots in which a vote was cast. An abstention counts as participation.",
-  "about.tracks.measures.committees": "Committee memberships in the current electoral period.",
-  "about.tracks.measures.billSponsorships": "Bills the member put their name to.",
   "about.tracks.weightsNote":
-    "The weights are the one part of the calculation not derived from the sources. That is why they are shown here, shown beside their component on every profile, and open to change. A total without its parts would be a verdict; with them it is arithmetic.",
+    "The weights are a judgement based on estimated working effort, not a result of the data; no weighting can be shown to be politically neutral across governments. Voting counts for little on purpose: participation is close to 100 % almost everywhere, and the coalition attends more often because its majority requires it. That is why the weights are stated here and can be changed.",
+  "about.tracks.reliability.title": "How reliable the initiatives are",
+  "about.tracks.reliability.body":
+    "For each parliamentary group we measure how well its members' initiatives in odd and even calendar months agree (split-half reliability r). Below r = 0.8 the area counts as “estimated”: the value then consists of r parts the MP's own percentile and the rest an estimate from the other three areas. There is no threshold and no coalition list — a group whose members file few initiatives of their own gets a low r from its own data.",
+  "about.tracks.reliability.column": "Reliability r",
+  "about.tracks.reliability.none":
+    "No reliability has been computed for this electoral period yet.",
+  "about.tracks.reliability.reference": "Comparison group: {count} MPs.",
+  "about.tracks.notSeen.title": "What the score cannot see",
+  "about.tracks.notSeen.body":
+    "MPs report that half to four fifths of their time goes to their constituency, their group and its working groups, talks with ministries and associations, party, media and office work. None of it leaves a public per-person record. Nor does work in a ministry: government members are shown with a badge and never among the least active. Ranks close together differ within measurement noise.",
   "about.tracks.viewRankings": "View the rankings",
 
   // --- 2. What the score does not capture ---

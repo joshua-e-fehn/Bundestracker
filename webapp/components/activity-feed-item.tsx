@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { FeedActor, FeedGroup } from "@/lib/feed-grouping"
 import type { GroupScore, UnscorableReason } from "@/lib/feed-scoring"
-import { formatScore, initials } from "@/lib/format"
+import { formatCredit, initials } from "@/lib/format"
 import type { TranslationKey } from "@/lib/i18n"
 import { absoluteDate, relativeDay } from "@/lib/relative-time"
 import type { EventType } from "@/lib/taxonomy"
@@ -52,22 +52,15 @@ export type FeedEvent = {
 const VISIBLE_ACTORS = 3
 
 /**
- * The score above which a row is shown at full strength.
+ * The credit at or above which a row is shown at full strength.
  *
- * ⚠ A presentation threshold, not a claim about the data. The task asks for
- * "higher total score = more prominent display", and the honest version of that
- * is a *readability* device: a 40-signature Anfrage carries more weight than a
- * lone one, and a feed where every row shouts equally makes that invisible. It
- * is deliberately not a ranking, a grade, or a colour scale — those would
- * present an editorial weighting as a verdict, which lib/scoring.ts is explicit
- * that the score is not.
- *
- * 25 is the default question weight (3) times eight members: a document with
- * enough signatures to be a group act rather than an individual one. Any
- * threshold here is arbitrary; what matters is that it changes only weight and
- * never hides or reorders anything, so a reader who ignores it loses nothing.
+ * ⚠ A presentation threshold, not a claim about the data. Every document now
+ * totals one credit however many signed it (lib/feed-scoring.ts), so this
+ * marks a row whose members, together, earned a whole initiative or a
+ * rapporteurship — the rows a reader of an MP's work would look for — and it
+ * changes only weight, never hides or reorders anything.
  */
-const PROMINENT_SCORE = 25
+const PROMINENT_SCORE = 1
 
 /** Which caveat explains a missing figure. `Record<UnscorableReason, …>` so a
  * reason added to lib/feed-scoring.ts is a compile error here until it is
@@ -78,6 +71,7 @@ const UNSCORABLE_REASON_KEYS: Record<UnscorableReason, TranslationKey> = {
   rate: "feed.score.reason.rate",
   perWord: "feed.score.reason.perWord",
   standing: "feed.score.reason.standing",
+  notCounted: "feed.score.reason.notCounted",
   unrecognised: "feed.score.reason.unrecognised",
   bundesrat: "feed.score.reason.bundesrat",
 }
@@ -162,12 +156,10 @@ export function ActivityFeedItem({
   /**
    * What this row contributed to its members' activity scores.
    *
-   * Passed in rather than computed here, because the weights are the reader's:
-   * a signed-in user re-weights their own view (`userPreferences.customWeights`)
-   * and every row must move together when a slider does. Computing per row would
-   * also re-derive the same answer for every row in a group of forty — see
-   * lib/feed-scoring.ts, where the group's members are identical by
-   * construction.
+   * Passed in rather than computed here: the list sorts and filters on the same
+   * figures, and computing per row would re-derive the same answer for every
+   * row in a group of forty — see lib/feed-scoring.ts, where the group's
+   * members are identical by construction.
    */
   score: GroupScore
   /**
@@ -324,7 +316,7 @@ export function ActivityFeedItem({
                 <span className="text-[0.7rem] text-muted-foreground tabular-nums">
                   {t("feed.score.perMember", {
                     count: group.actors.length,
-                    points: formatScore(score.per.points, locale),
+                    points: formatCredit(score.per.points, locale),
                   })}
                 </span>
               )}
@@ -413,7 +405,7 @@ function ScoreBadge({ score, prominent }: { score: GroupScore; prominent: boolea
       )}
       title={t("feed.score.label")}
     >
-      {t("feed.score.total", { points: formatScore(score.total, locale) })}
+      {t("feed.score.total", { points: formatCredit(score.total, locale) })}
     </span>
   )
 }
@@ -513,7 +505,7 @@ function ActorLink({
       {compact ? null : <PartyBadge fraktion={actor.fraktion} />}
       {points !== null && (
         <span className="text-[0.7rem] text-muted-foreground tabular-nums">
-          {t("feed.score.total", { points: formatScore(points, locale) })}
+          {t("feed.score.total", { points: formatCredit(points, locale) })}
         </span>
       )}
     </span>

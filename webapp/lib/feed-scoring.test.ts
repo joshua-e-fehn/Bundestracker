@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { type GroupableEvent, groupFeedEvents } from "./feed-grouping"
 import { type ScorableEvent, scoreEvent, scoreGroup, sortableScore } from "./feed-scoring"
-import { DEFAULT_WEIGHTS } from "./scoring"
 
 /**
  * Tests for the feed's per-event score contribution.
@@ -34,43 +33,40 @@ function event(overrides: Partial<ScorableEvent> = {}): ScorableEvent {
   }
 }
 
-describe("scoreEvent — the kinds that score per record", () => {
-  test("a question scores its component's weight, once", () => {
-    // One record, so the count is 1 and the contribution is the bare weight.
-    expect(scoreEvent(event())).toEqual({
-      kind: "scored",
-      component: "questions",
-      points: DEFAULT_WEIGHTS.questions,
-    })
-  })
-
-  test("motions and bills score their own components", () => {
-    expect(scoreEvent(event({ eventType: "motion", title: "Antrag" }))).toEqual({
-      kind: "scored",
-      component: "motions",
-      points: DEFAULT_WEIGHTS.motions,
-    })
+describe("scoreEvent — the kinds that earn a credit", () => {
+  test("a lone document credits its author 1 towards initiatives", () => {
+    expect(scoreEvent(event())).toEqual({ kind: "scored", area: "initiatives", points: 1 })
     expect(scoreEvent(event({ eventType: "bill", title: "Gesetzentwurf" }))).toEqual({
       kind: "scored",
-      component: "billSponsorships",
-      points: DEFAULT_WEIGHTS.billSponsorships,
+      area: "initiatives",
+      points: 1,
     })
   })
 
-  test("custom weights reach the contribution", () => {
-    // A signed-in reader re-weights their own view; a feed still scoring at the
-    // defaults would disagree with every other figure on the page.
-    const score = scoreEvent(event(), { ...DEFAULT_WEIGHTS, questions: 99 })
-    expect(score).toEqual({ kind: "scored", component: "questions", points: 99 })
+  test("a co-signed document credits each of N signers 1/N", () => {
+    expect(scoreEvent(event({ eventType: "motion", title: "Antrag" }), 4)).toEqual({
+      kind: "scored",
+      area: "initiatives",
+      points: 0.25,
+    })
   })
 
-  test("a weight of zero scores zero rather than becoming unscorable", () => {
-    // Deliberately weighted out is a measurement — the reader set it to zero —
-    // and is not the same claim as "cannot be apportioned".
-    expect(scoreEvent(event(), { ...DEFAULT_WEIGHTS, questions: 0 })).toEqual({
+  test("an own question credits 1 whatever the Drucksache's size", () => {
+    // A weekly `Schriftliche Fragen` Drucksache collects hundreds of members'
+    // individual questions — they are not co-signers of each other's.
+    expect(scoreEvent(event({ eventType: "activity", title: "Frage" }), 40)).toEqual({
       kind: "scored",
-      component: "questions",
-      points: 0,
+      area: "initiatives",
+      points: 1,
+    })
+  })
+
+  test("a rapporteurship credits committee work, not initiatives", () => {
+    // The pipeline files `Berichterstattung` under `motion`; the score does not.
+    expect(scoreEvent(event({ eventType: "motion", title: "Berichterstattung" }), 5)).toEqual({
+      kind: "scored",
+      area: "committee",
+      points: 1,
     })
   })
 })
@@ -127,19 +123,27 @@ describe("scoreEvent — the catch-all, bucketed by its title", () => {
    * real score uses. If these two ever disagree, the feed reports a different
    * contribution than the score it claims to explain.
    */
-  test("recognised activity kinds bucket exactly as the scorer buckets them", () => {
-    for (const [title, component] of [
-      ["Kleine Anfrage", "questions"],
-      ["Große Anfrage", "questions"],
-      ["Antrag", "motions"],
-      ["Entschließungsantrag", "motions"],
-      ["Gesetzentwurf", "billSponsorships"],
-      ["Bericht", "reports"],
-    ] as const) {
+  test("recognised activity kinds credit exactly as the scorer credits them", () => {
+    for (const title of [
+      "Kleine Anfrage",
+      "Große Anfrage",
+      "Antrag",
+      "Entschließungsantrag",
+      "Gesetzentwurf",
+    ]) {
       expect(scoreEvent(event({ eventType: "activity", title })), title).toEqual({
         kind: "scored",
-        component,
-        points: DEFAULT_WEIGHTS[component],
+        area: "initiatives",
+        points: 1,
+      })
+    }
+  })
+
+  test("supplementary questions and government answers are recognised and not counted", () => {
+    for (const title of ["Zusatzfrage", "Antwort"]) {
+      expect(scoreEvent(event({ eventType: "activity", title })), title).toEqual({
+        kind: "unscorable",
+        reason: "notCounted",
       })
     }
   })
@@ -167,55 +171,38 @@ describe("scoreEvent — the catch-all, bucketed by its title", () => {
     })
   })
 
-  test("bucketing is case-folded, as the scorer's is", () => {
-    expect(scoreEvent(event({ eventType: "activity", title: "KLEINE ANFRAGE" }))).toEqual({
-      kind: "scored",
-      component: "questions",
-      points: DEFAULT_WEIGHTS.questions,
+  test("a `Bericht` is not a rapporteurship", () => {
+    expect(scoreEvent(event({ eventType: "activity", title: "Bericht" }))).toEqual({
+      kind: "unscorable",
+      reason: "unrecognised",
     })
   })
 })
 
 describe("scoreGroup", () => {
-  test("a joint act's total is one member's contribution times the count", () => {
-    // The worked example from the task: forty signatories of a Kleine Anfrage,
-    // at the default question weight of 3.
+  test("a joint document totals one credit, split across its signers", () => {
     const score = scoreGroup({ eventType: "question", title: "Kleine Anfrage", count: 40 })
-    expect(score.total).toBe(120)
+    expect(score.total).toBe(1)
     expect(score.count).toBe(40)
-    expect(score.per).toEqual({ kind: "scored", component: "questions", points: 3 })
+    expect(score.per).toEqual({ kind: "scored", area: "initiatives", points: 1 / 40 })
   })
 
-  test("a lone event is a group of one and totals its own contribution", () => {
-    expect(scoreGroup({ eventType: "motion", title: "Antrag", count: 1 }).total).toBe(
-      DEFAULT_WEIGHTS.motions,
-    )
+  test("a lone event is a group of one and totals its own credit", () => {
+    expect(scoreGroup({ eventType: "motion", title: "Antrag", count: 1 }).total).toBe(1)
   })
 
   test("an unscorable row has no total, rather than a total of zero", () => {
-    // A ballot signed by nobody and a ballot whose score is a rate are different
-    // facts. "0,0 Punkte" on the second states the first.
     const score = scoreGroup({ eventType: "vote", title: "Abstimmung", count: 1 })
     expect(score.total).toBeNull()
     expect(score.per).toEqual({ kind: "unscorable", reason: "rate" })
   })
 
   test("floating-point drift is rounded away", () => {
-    // A weight of 0.1 over three members is 0.30000000000000004 unrounded, which
-    // disagrees with the "3 × 0,1" printed beside it.
-    const score = scoreGroup(
-      { eventType: "question", title: "Kleine Anfrage", count: 3 },
-      {
-        ...DEFAULT_WEIGHTS,
-        questions: 0.1,
-      },
-    )
-    expect(score.total).toBe(0.3)
+    // 1/3 × 3 is 0.9999999999999999 unrounded.
+    expect(scoreGroup({ eventType: "question", title: "Kleine Anfrage", count: 3 }).total).toBe(1)
   })
 
-  test("a zero count totals zero", () => {
-    // Not reachable through `groupFeedEvents` — a group is built from at least
-    // one event — but the arithmetic should not produce a NaN if it ever is.
+  test("a zero count is treated as one signer, not a division by zero", () => {
     expect(scoreGroup({ eventType: "question", title: "Kleine Anfrage", count: 0 }).total).toBe(0)
   })
 })
@@ -277,10 +264,10 @@ describe("sortableScore", () => {
   test("a scored row sorts on its total", () => {
     expect(
       sortableScore({
-        per: { kind: "scored", component: "questions", points: 3 },
-        total: 120,
-        count: 40,
+        per: { kind: "scored", area: "initiatives", points: 0.5 },
+        total: 1,
+        count: 2,
       }),
-    ).toBe(120)
+    ).toBe(1)
   })
 })

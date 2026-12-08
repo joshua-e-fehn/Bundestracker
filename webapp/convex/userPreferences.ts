@@ -1,9 +1,10 @@
-import { v } from "convex/values"
+import { type ObjectType, v } from "convex/values"
+import { isLegacyWeights } from "../lib/scoring"
 import type { Doc } from "./_generated/dataModel"
 import { type MutationCtx, mutation, query } from "./_generated/server"
 import { getUserId, requireUserId } from "./lib/auth"
 import { findMandate, photoFields } from "./mps"
-import { preferredLocale, scoreWeights } from "./schema"
+import { areaWeights, preferredLocale } from "./schema"
 
 /**
  * A signed-in user's saved weightings, followed MPs and language.
@@ -24,7 +25,10 @@ import { preferredLocale, scoreWeights } from "./schema"
  */
 
 const preferencesDoc = v.object({
-  customWeights: v.union(v.null(), scoreWeights),
+  customWeights: v.union(v.null(), areaWeights),
+  /** The stored weights are the legacy seven-component shape, served as null —
+   * so the settings page can say why its saved set no longer applies. */
+  legacyWeights: v.boolean(),
   followedMpIds: v.array(v.string()),
   preferredLocale,
 })
@@ -34,14 +38,37 @@ const preferencesDoc = v.object({
  * that happens to equal them, which must survive a change to those defaults. */
 const DEFAULTS = {
   customWeights: null,
+  legacyWeights: false,
   followedMpIds: [] as string[],
   preferredLocale: null,
+}
+
+/**
+ * The stored weights as the four area weights, or null.
+ *
+ * A document saved before ENG-368 holds the old seven-component weights, which
+ * name no area of the percentile score. It is served as null — "the defaults"
+ * — rather than translated: no mapping from per-count conversion factors to
+ * area weights is meaningful. The row keeps it until the user saves again,
+ * which writes the new shape.
+ */
+function storedAreaWeights(
+  weights: Doc<"userPreferences">["customWeights"],
+): ObjectType<(typeof areaWeights)["fields"]> | null {
+  if (weights === null || isLegacyWeights(weights) || !("speaking" in weights)) return null
+  return {
+    speaking: weights.speaking,
+    committee: weights.committee,
+    initiatives: weights.initiatives,
+    voting: weights.voting,
+  }
 }
 
 function toPreferencesDoc(row: Doc<"userPreferences"> | null) {
   if (!row) return DEFAULTS
   return {
-    customWeights: row.customWeights,
+    customWeights: storedAreaWeights(row.customWeights),
+    legacyWeights: row.customWeights !== null && isLegacyWeights(row.customWeights),
     followedMpIds: row.followedMpIds,
     preferredLocale: row.preferredLocale,
   }
@@ -129,7 +156,7 @@ export const isFollowing = query({
  */
 export const updatePreferences = mutation({
   args: {
-    customWeights: v.optional(v.union(v.null(), scoreWeights)),
+    customWeights: v.optional(v.union(v.null(), areaWeights)),
     preferredLocale: v.optional(preferredLocale),
   },
   returns: preferencesDoc,
@@ -144,8 +171,8 @@ export const updatePreferences = mutation({
     // silently is not the one the user chose.
     if (args.customWeights != null) {
       for (const [component, weight] of Object.entries(args.customWeights)) {
-        if (!Number.isFinite(weight)) {
-          throw new Error(`Weight for "${component}" must be a finite number, got ${weight}`)
+        if (!Number.isFinite(weight) || weight < 0) {
+          throw new Error(`Weight for "${component}" must be a finite number ≥ 0, got ${weight}`)
         }
       }
     }

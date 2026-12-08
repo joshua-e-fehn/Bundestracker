@@ -21,9 +21,8 @@ import { Slider } from "@/components/ui/slider"
 import { api } from "@/convex/_generated/api"
 import { type GroupableEvent, groupFeedEvents } from "@/lib/feed-grouping"
 import { scoreGroup, sortableScore } from "@/lib/feed-scoring"
-import { formatScore, scoreCeiling } from "@/lib/format"
+import { formatCredit } from "@/lib/format"
 import type { TranslationKey } from "@/lib/i18n"
-import { resolveWeights } from "@/lib/scoring"
 import { EVENT_TYPES, type EventType } from "@/lib/taxonomy"
 
 /**
@@ -117,21 +116,6 @@ export function ActivityFeed({ wahlperiode }: { wahlperiode: number }) {
 
   const options = useQuery(api.feed.getFeedFilterOptions, { wahlperiode })
 
-  /**
-   * The reader's own weights, if they have saved any.
-   *
-   * A signed-in user re-weights their view (`userPreferences.customWeights`), and
-   * a feed scoring at the defaults while the rest of the site scored at theirs
-   * would make the same act worth two different numbers on two pages.
-   * `resolveWeights` handles the null that means "no override", so a signed-out
-   * reader gets the defaults through the same path rather than a branch here.
-   */
-  const preferences = useQuery(api.userPreferences.getPreferences, {})
-  const weights = useMemo(
-    () => resolveWeights(preferences?.customWeights ?? null),
-    [preferences?.customWeights],
-  )
-
   // Larger pages while a group filter is set — see FILTERED_PAGE_SIZE.
   const pageSize = fraktion === ALL_FRAKTIONEN ? PAGE_SIZE : FILTERED_PAGE_SIZE
 
@@ -177,8 +161,8 @@ export function ActivityFeed({ wahlperiode }: { wahlperiode: number }) {
   /**
    * Each row with its score, scored once.
    *
-   * Here rather than inside the row component so a weight change re-scores the
-   * list in one pass, and so the sort and the threshold below read the same
+   * Here rather than inside the row component so the list is scored in one
+   * pass, and so the sort and the threshold below read the same
    * numbers the rows display — computing per row would let a filter drop a row
    * on a figure different from the one printed on it.
    */
@@ -186,25 +170,21 @@ export function ActivityFeed({ wahlperiode }: { wahlperiode: number }) {
     () =>
       groups.map((group) => ({
         group,
-        score: scoreGroup(
-          {
-            eventType: group.eventType,
-            title: group.title,
-            referenceType: group.referenceType,
-            count: group.actors.length,
-          },
-          weights,
-        ),
+        score: scoreGroup({
+          eventType: group.eventType,
+          title: group.title,
+          referenceType: group.referenceType,
+          count: group.actors.length,
+        }),
       })),
-    [groups, weights],
+    [groups],
   )
 
-  /** The slider's ceiling, from the loaded rows. `scoreCeiling` carries the
-   * rounding rule and the empty-list fallback, shared with the roster filter in
-   * components/mp-table.tsx so two sliders over the same kind of number cannot
-   * round differently. */
+  /** The slider's ceiling, from the loaded rows: a co-signed document totals
+   * one credit however many signed it (lib/feed-scoring.ts), so the ceiling is
+   * usually 1 — more only where several own questions share a row. */
   const maxScore = useMemo(
-    () => scoreCeiling(scored.map((row) => sortableScore(row.score))),
+    () => Math.max(1, Math.ceil(Math.max(0, ...scored.map((row) => sortableScore(row.score))))),
     [scored],
   )
 
@@ -320,14 +300,14 @@ export function ActivityFeed({ wahlperiode }: { wahlperiode: number }) {
             <Label htmlFor="feed-min-score">
               {t("feed.filter.minScore")}
               <span className="ml-1 text-muted-foreground tabular-nums">
-                {formatScore(threshold, locale)}
+                {formatCredit(threshold, locale)}
               </span>
             </Label>
             <Slider
               id="feed-min-score"
               min={0}
               max={maxScore}
-              step={Math.max(1, Math.round(maxScore / 100))}
+              step={0.05}
               value={[threshold]}
               onValueChange={([value]) => setMinScore(value)}
               className="mt-3 w-[12rem] max-w-full"

@@ -188,7 +188,7 @@ function WeightsSection() {
   }
 
   const weights = draft ?? resolveWeights(saved)
-  const hasSaved = preferences.customWeights !== null
+  const hasSaved = preferences.customWeights !== null || preferences.legacyWeights
 
   async function save(next: ScoreWeights | null) {
     setState("saving")
@@ -219,6 +219,11 @@ function WeightsSection() {
         <p className="text-muted-foreground text-xs">
           {hasSaved ? t("settings.weights.usingCustom") : t("settings.weights.usingDefaults")}
         </p>
+        {/* A set saved before ENG-368 names seven counts, not four areas: it
+            is ignored rather than translated, and the reader is told so. */}
+        {preferences.legacyWeights ? (
+          <p className="text-muted-foreground text-xs">{t("settings.weights.legacy")}</p>
+        ) : null}
 
         <WeightControls
           weights={weights}

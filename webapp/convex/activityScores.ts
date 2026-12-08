@@ -2,13 +2,13 @@ import { type Infer, v } from "convex/values"
 import { partyFor } from "../lib/parties"
 import {
   type AreaInputs,
-  DEFAULT_AREA_WEIGHTS,
+  countsBreakdown as breakdownOf,
+  DEFAULT_WEIGHTS,
   daysInOffice,
   elapsedDaysInMonth,
   finaliseAreaScores,
   isFullCommitteeChair,
   isOddMonth,
-  computeScore as legacyBreakdown,
   MIN_FRAKTION_REFERENCE,
   MIN_REFERENCE_MONTH_SHARE,
   MIN_REFERENCE_MONTHS,
@@ -281,15 +281,11 @@ export function narrow(
   }
 }
 
-/**
- * The legacy seven-component breakdown of the window's counts, under the
- * legacy weights — still required on the table, and still what the profile
- * panel's count bars and `dipIdentityGap` read. `totalScore` is no longer its
- * sum: since ENG-368 it is the percentile score `finaliseScores` writes.
- */
+/** The window's seven recorded counts, in the shape `scoreBreakdown` stores
+ * (lib/scoring.ts `countsBreakdown`). Displayed, not weighted. */
 function countsBreakdown(gathered: Gathered): Infer<typeof scoreBreakdown> {
   const { counts, participation } = gathered
-  return legacyBreakdown({
+  return breakdownOf({
     motions: counts.motions,
     speeches: counts.speechWords,
     questions: counts.questions,
@@ -298,7 +294,7 @@ function countsBreakdown(gathered: Gathered): Infer<typeof scoreBreakdown> {
       participation.eligible === 0 ? 0 : participation.cast / participation.eligible,
     committees: counts.committees,
     billSponsorships: counts.billSponsorships,
-  }).breakdown
+  })
 }
 
 /**
@@ -780,7 +776,7 @@ async function finaliseWindow(
     referenceSize: parameters.referenceSize,
     rankedCount,
     provisional,
-    weights: DEFAULT_AREA_WEIGHTS,
+    weights: DEFAULT_WEIGHTS,
     computedAt: now,
   }
   const existing = await ctx.db
