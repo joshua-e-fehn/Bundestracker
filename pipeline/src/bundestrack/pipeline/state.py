@@ -218,6 +218,14 @@ class SyncState(BaseModel):
     #: for WP20 marked the *current* period fresh and starved stage 3 of the
     #: period a reader is actually looking at. See `contact_key`.
     contact_fetched_at: dict[str, str] = Field(default_factory=dict)
+    #: `<wahlperiode>` → when a daily sync first failed to write the documented-
+    #: outcomes read model (ENG-371) for that period, ISO 8601. Those rows ride
+    #: the activity, referral and motion stages, which advance their watermarks
+    #: whether or not the side write landed — so once one is refused, the window
+    #: it covered is never re-read by a later sync. Persisted rather than noted,
+    #: so the gap keeps every run `degraded` until `backfill-dossier-outcomes`
+    #: refills the period and clears it (`settle_dossier_backfill`).
+    dossier_backfill_owed: dict[str, str] = Field(default_factory=dict)
     #: When the last run finished. Reported by `status`, never used as a
     #: watermark — see the module docstring for why that distinction matters.
     last_run: str | None = None
@@ -594,6 +602,16 @@ class SyncState(BaseModel):
     def settle_vote_rewalk(self, wahlperiode: int) -> None:
         if wahlperiode in self.vote_rewalk_periods:
             self.vote_rewalk_periods.remove(wahlperiode)
+
+    def owe_dossier_backfill(self, wahlperiode: int, since: str) -> None:
+        # `setdefault`: the first refusal dates the gap, a later one is inside it.
+        self.dossier_backfill_owed.setdefault(str(wahlperiode), since)
+
+    def dossier_backfill_owed_since(self, wahlperiode: int) -> str | None:
+        return self.dossier_backfill_owed.get(str(wahlperiode))
+
+    def settle_dossier_backfill(self, wahlperiode: int) -> None:
+        self.dossier_backfill_owed.pop(str(wahlperiode), None)
 
     def finish(self) -> None:
         self.last_run = datetime.now(UTC).isoformat()

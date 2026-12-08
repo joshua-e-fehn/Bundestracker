@@ -884,6 +884,129 @@ export const voteExplanationInput = {
   wahlperiode: v.number(),
 }
 
+// --- documented contributions and outcomes (ENG-371) ----------------------
+//
+// An **unscored** read model, separate from `activities`/`activityScores` on
+// purpose. The research behind it (report-impact.md §2, §6) found no fair
+// per-MP impact number: 0 of 25 coalition and 0 of 267 government bills name a
+// single author, while committee reports name more opposition than coalition
+// rapporteurs on promulgated bills. So these tables hold a documented *role*
+// and dated *outcomes* side by side, and nothing reads them for a score, a
+// rank or a comparison. convex/dossiers.ts carries the boundary.
+
+/** Which profile filter a dossier belongs to. */
+export const dossierArea = literalUnion(["legislative", "oversight"])
+
+/** What a named person did on a dossier, as DIP records it. */
+export const dossierRole = literalUnion(["signatory", "rapporteur"])
+
+/**
+ * The dated steps a dossier went through. Events, not a status: DIP overwrites
+ * `beratungsstand`, but a decision taken on a date stays taken.
+ */
+export const dossierEventKind = literalUnion([
+  "filed",
+  "recommendation",
+  "answer",
+  "decision",
+  "promulgation",
+])
+
+/**
+ * What a plenary decision says about the dossier itself — see
+ * `classify_decision` in pipeline/.../transform.py, which is the only writer.
+ *
+ * `rejectedOnRecommendation` exists because a motion can be defeated by an
+ * *adopted* decision (the recommendation to reject it); folding it into
+ * `adopted` would publish a defeat as a success. `recommendationAdopted`
+ * claims only what it says.
+ */
+export const dossierOutcome = literalUnion([
+  "adopted",
+  "adoptedAmended",
+  "rejected",
+  "rejectedOnRecommendation",
+  "recommendationAdopted",
+  "referred",
+])
+
+/** One covered DIP Vorgang — a bill, motion or inquiry — as observed. */
+export const dossierInput = {
+  dipVorgangId: v.string(),
+  wahlperiode: v.number(),
+  /** `Gesetzgebung`, `Antrag`, `Kleine Anfrage`, `Große Anfrage`. */
+  vorgangstyp: v.string(),
+  title: v.string(),
+  /** `beratungsstand` verbatim — a label DIP overwrites, displayed as "status
+   * as of the last sync" and never read as an outcome. */
+  status: v.union(v.null(), v.string()),
+  /** `initiative[]`: the corporate originator(s) — a Fraktion, the
+   * Bundesregierung. Not a person, and never attributed to one. */
+  initiative: v.array(v.string()),
+  /** `Vorgang.datum` — DIP's last-activity date, **not** a decision date. */
+  date: v.union(v.null(), v.string()),
+  /** DIP `aktualisiert`, ISO with offset — when this snapshot was taken. */
+  sourceUpdatedAt: v.string(),
+}
+
+/** One dated step on a covered dossier. */
+export const dossierEventInput = {
+  dipVorgangId: v.string(),
+  wahlperiode: v.number(),
+  /** Natural key within the dossier: `pos:<positionId>[:decision:<targets>]`
+   * or `verkuendung:<gazette ref>`. Deterministic, so a re-read is an upsert. */
+  eventKey: v.string(),
+  kind: dossierEventKind,
+  date: v.string(),
+  /** The step's own name — `2. Beratung`, `Beschlussempfehlung und Bericht`. */
+  stage: v.union(v.null(), v.string()),
+  /** `beschlusstenor` verbatim, for decisions. */
+  tenor: v.union(v.null(), v.string()),
+  outcome: v.union(v.null(), dossierOutcome),
+  /** `abstimm_ergebnis_bemerkung` verbatim — tallies, `einstimmig`, or the
+   * qualifier that a rejection came by recommendation. */
+  note: v.union(v.null(), v.string()),
+  /** The step's own paper or protocol, `21/629` or `21/14`. */
+  documentNumber: v.union(v.null(), v.string()),
+  /** `beschlussfassung[].dokumentnummer` — the papers *decided on*, which is
+   * how an amendment vote is told apart from the main one. */
+  targetDocuments: v.union(v.null(), v.string()),
+  /** The official PDF (paper, protocol page) or the gazette entry. */
+  sourceUrl: v.union(v.null(), v.string()),
+  /** `BGBl I 2025, 161` — promulgations only. */
+  gazetteReference: v.union(v.null(), v.string()),
+}
+
+/**
+ * A named person's documented role on a covered dossier, from `/aktivitaet`.
+ *
+ * One row per `(activity, dossier)`: a committee report covers a bill and the
+ * motions debated with it, and its rapporteur is named on each. The same link
+ * `activities.vorgangId` stores, but for every referenced dossier rather than
+ * the first — so a separate table rather than a widened `activities`.
+ */
+export const dossierRoleInput = {
+  dipAktivitaetId: v.string(),
+  dipVorgangId: v.string(),
+  mpInternalId: v.string(),
+  wahlperiode: v.number(),
+  role: dossierRole,
+  area: dossierArea,
+  vorgangstyp: v.string(),
+  /** The dossier's title as the activity references it, so a role whose
+   * Vorgang is not stored yet still says what it is about. */
+  title: v.string(),
+  aktivitaetsart: v.string(),
+  date: v.string(),
+  /** The paper the person is named on — the motion, or the committee report. */
+  documentNumber: v.union(v.null(), v.string()),
+  documentType: v.union(v.null(), v.string()),
+  sourceUrl: v.union(v.null(), v.string()),
+  /** DIP capped `vorgangsbezug` at four and this activity referenced more, so
+   * other dossiers it concerns may be missing (§3.4). */
+  linksTruncated: v.boolean(),
+}
+
 /**
  * The per-MP activity backbone, from DIP `/aktivitaet` — one record per MP per
  * action, carrying `person_id` directly, so it needs no name matching (§3.5).
@@ -1344,6 +1467,28 @@ const schema = defineSchema({
     .index("by_wahlperiode_and_dipVorgangId", ["wahlperiode", "dipVorgangId"])
     // One member's declarations — the profile side.
     .index("by_mpInternalId_and_wahlperiode_and_date", ["mpInternalId", "wahlperiode", "date"]),
+
+  // Documented contributions and outcomes (ENG-371) — unscored. New tables,
+  // so no migration: nothing existing is reshaped.
+  dossiers: defineTable({ ...dossierInput, createdAt: v.number() })
+    // The natural key, and the profile's per-dossier read.
+    .index("by_dipVorgangId", ["dipVorgangId"]),
+
+  dossierEvents: defineTable({ ...dossierEventInput, createdAt: v.number() })
+    // The natural key; its `dipVorgangId` prefix is one dossier's timeline.
+    .index("by_dipVorgangId_and_eventKey", ["dipVorgangId", "eventKey"]),
+
+  dossierRoles: defineTable({ ...dossierRoleInput, createdAt: v.number() })
+    // The natural key.
+    .index("by_dipAktivitaetId_and_dipVorgangId", ["dipAktivitaetId", "dipVorgangId"])
+    // The profile read: one MP, one period, newest first, optionally one area.
+    .index("by_mpInternalId_and_wahlperiode_and_date", ["mpInternalId", "wahlperiode", "date"])
+    .index("by_mpInternalId_and_wahlperiode_and_area_and_date", [
+      "mpInternalId",
+      "wahlperiode",
+      "area",
+      "date",
+    ]),
 
   activities: defineTable({ ...activityInput, signerCount, createdAt: v.number() })
     .index("by_dipAktivitaetId", ["dipAktivitaetId"])

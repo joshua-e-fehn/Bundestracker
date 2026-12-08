@@ -212,6 +212,33 @@ def backfill_vote_vorgang(ctx: click.Context, electoral_period: int) -> None:
         )
 
 
+@cli.command("backfill-dossier-outcomes")
+@click.option(
+    "--wp",
+    "electoral_period",
+    type=int,
+    default=CURRENT_ELECTORAL_PERIOD,
+    show_default=True,
+    metavar="N",
+    help="Wahlperiode whose documented roles and outcomes to fill.",
+)
+@click.pass_context
+def backfill_dossier_outcomes(ctx: click.Context, electoral_period: int) -> None:
+    """Fill the unscored "documented contributions and outcomes" read model.
+
+    The one-off for a period ingested before ENG-371; the daily sync keeps it
+    current afterwards. Three sequential DIP walks filtered to bills, motions
+    and inquiries (~781 requests for WP21). Writes only the dossier tables —
+    no roster, activity or feed rows — and moves no sync watermark.
+    """
+    _run(
+        ctx,
+        "backfill-dossier-outcomes",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.backfill_dossier_outcomes(electoral_period, **kwargs),
+    )
+
+
 @cli.command("repair-vote-sources")
 @click.option(
     "--wp",

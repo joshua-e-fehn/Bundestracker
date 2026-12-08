@@ -341,6 +341,12 @@ ingestionRoute("committee-referrals", internal.committeeReferrals.upsertCommitte
  * convex/voteExplanations.ts.
  */
 ingestionRoute("vote-explanations", internal.voteExplanations.upsertVoteExplanations)
+// Documented contributions and outcomes (ENG-371) — an unscored read model.
+// Roles need the roster (they `requireMandate`); dossiers and events name no
+// MP and may arrive in any order.
+ingestionRoute("dossiers", internal.dossiers.upsertDossiers)
+ingestionRoute("dossier-events", internal.dossiers.upsertDossierEvents)
+ingestionRoute("dossier-roles", internal.dossiers.upsertDossierRoles)
 ingestionRoute("activities", internal.activities.upsertActivities)
 // The co-signer migration (ENG-368): one page per call, resumable by cursor.
 ingestionRoute("activities/backfill-signers", internal.activities.backfillSignerCounts)
