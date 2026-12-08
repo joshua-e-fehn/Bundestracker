@@ -214,11 +214,9 @@ export const areaWeights = v.object({
   voting: v.number(),
 } satisfies Record<ScoreArea, Validator<number>>)
 
-/**
- * Phase-1 raw inputs of the percentile score (lib/scoring.ts `AreaInputs`).
- * Optional: rows written before ENG-368 have none until the next recompute.
- */
-export const areaInputs = v.object({
+/** The backbench phase-1 inputs, shared by a row's own inputs and the
+ * out-of-office part of an office holder's window. */
+const benchInputFields = {
   months: v.number(),
   speakWords: v.number(),
   rapporteurships: v.number(),
@@ -230,6 +228,57 @@ export const areaInputs = v.object({
   monthsEven: v.number(),
   votesCast: v.number(),
   votesEligible: v.number(),
+}
+
+/**
+ * Government-office inputs of one window (lib/government-score.ts
+ * `GovernmentInputs`, ENG-370). Present only for a member who held executive
+ * office in the window; optional, so every existing row stays valid.
+ */
+export const governmentInputs = v.object({
+  officeMonths: v.number(),
+  leaveMonths: v.number(),
+  speakWords: v.number(),
+  answers: v.number(),
+  befragungen: v.number(),
+  declarations: v.number(),
+  bundesrat: v.number(),
+  votesCast: v.number(),
+  votesEligible: v.number(),
+  backbench: v.union(v.null(), v.object(benchInputFields)),
+})
+
+/**
+ * Phase-1 raw inputs of the percentile score (lib/scoring.ts `AreaInputs`).
+ * Optional: rows written before ENG-368 have none until the next recompute.
+ */
+export const areaInputs = v.object({
+  ...benchInputFields,
+  government: v.optional(governmentInputs),
+})
+
+/**
+ * How an office holder's "Regierungsarbeit im Parlament" area was scored
+ * (lib/government-score.ts `GovernmentDetail`, ENG-370). Optional: absent for
+ * everyone else and on rows finalised before ENG-370.
+ */
+export const governmentDetail = v.object({
+  tier: v.union(v.literal("cabinet"), v.literal("answering"), v.literal("delegate")),
+  kind: v.string(),
+  title: v.string(),
+  ministry: v.union(v.null(), v.string()),
+  share: v.number(),
+  limitedData: v.boolean(),
+  score: v.number(),
+  backbenchScore: v.union(v.null(), v.number()),
+  parts: v.array(
+    v.object({
+      part: v.union(v.literal("A"), v.literal("B")),
+      weight: v.number(),
+      percentile: v.number(),
+      raw: v.number(),
+    }),
+  ),
 })
 
 /** Why a member is outside the reference set by office (badge, ENG-369). */
@@ -264,6 +313,8 @@ export const areaScores = v.object({
   rankedCount: v.number(),
   /** The period is in its first year: initiatives are "vorläufig". */
   provisional: v.boolean(),
+  /** Executive office holders: how the government area was scored (ENG-370). */
+  government: v.optional(governmentDetail),
 })
 
 /**

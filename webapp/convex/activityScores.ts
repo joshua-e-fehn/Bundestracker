@@ -1,11 +1,23 @@
 import { type Infer, v } from "convex/values"
+import {
+  daysInSpans,
+  dominantOffice,
+  executiveSpans,
+  finaliseMemberScores,
+  type GovernmentInputs,
+  type GovernmentMember,
+  governmentFormation,
+  inSpans,
+  intersectSpans,
+  leaveSpans,
+  monthsFor,
+} from "../lib/government-score"
 import { partyFor } from "../lib/parties"
 import {
   type AreaInputs,
   DEFAULT_AREA_WEIGHTS,
   daysInOffice,
   elapsedDaysInMonth,
-  finaliseAreaScores,
   isFullCommitteeChair,
   isOddMonth,
   computeScore as legacyBreakdown,
@@ -166,13 +178,27 @@ type PeriodRows = Awaited<ReturnType<typeof gatherPeriod>>
  */
 export async function gatherPeriod(ctx: QueryCtx, mpInternalId: string, wahlperiode: number) {
   const { from, to } = monthWindow(null)
-  const [activities, speeches, ballots, seats] = await Promise.all([
+  const [activities, speeches, ballots, seats, offices] = await Promise.all([
     activityDates(ctx, mpInternalId, wahlperiode, from, to),
     speechDates(ctx, mpInternalId, wahlperiode, from, to),
     ballotDates(ctx, mpInternalId, wahlperiode, from, to),
     committeeSeats(ctx, mpInternalId, wahlperiode),
+    // The period's offices (WP21: ~70 rows), for the government area
+    // (ENG-370): the member's own say which days were spent in executive
+    // office, and the earliest appointment dates the government's formation.
+    ctx.db
+      .query("governmentOffices")
+      .withIndex("by_wahlperiode", (q) => q.eq("wahlperiode", wahlperiode))
+      .collect(),
   ])
-  return { activities, speeches, ballots, seats }
+  return {
+    activities,
+    speeches,
+    ballots,
+    seats,
+    offices: offices.filter((office) => office.mpInternalId === mpInternalId),
+    formation: governmentFormation(offices),
+  }
 }
 
 /** Whether a seat with optional day-level dates overlaps `[from, to]`. Seats
@@ -205,43 +231,89 @@ export function narrow(
   asOf: string,
 ): Gathered {
   const { from, to } = monthWindow(month)
+  // Executive office (ENG-370): the days that count towards the government
+  // area, and the days in between that count as backbench work.
+  const executive = executiveSpans(period.offices, span)
+  const inOffice = (date: string) => executive.length > 0 && inSpans(executive, date, asOf)
+  // Before the period's first appointment the outgoing cabinet is in
+  // caretaker office and no committee is constituted, so those weeks are
+  // neither government work nor a backbench stretch to blend in.
+  const formation = period.formation ?? from
+  const benchFrom = formation > from ? formation : from
+  const onBench = (date: string) => date >= benchFrom && !inOffice(date)
   const tallies: Record<string, number> = {}
   let rapporteurships = 0
   let initCredit = 0
   let initOdd = 0
   let initEven = 0
+  const bench = { rapporteurships: 0, initCredit: 0, initOdd: 0, initEven: 0 }
+  const gov = { answers: 0, declarations: 0, bundesrat: 0 }
+  const befragungDays = new Set<string>()
   for (const row of period.activities) {
     if (row.date < from || row.date > to) continue
     tallies[row.bucket] = (tallies[row.bucket] ?? 0) + 1
-    if (row.rapporteur) rapporteurships++
+    const office = inOffice(row.date)
+    const benchDay = onBench(row.date)
+    if (row.rapporteur) {
+      rapporteurships++
+      if (benchDay) bench.rapporteurships++
+    }
     if (row.credit > 0) {
       initCredit += row.credit
       if (isOddMonth(row.date)) initOdd += row.credit
       else initEven += row.credit
+      if (benchDay) {
+        bench.initCredit += row.credit
+        if (isOddMonth(row.date)) bench.initOdd += row.credit
+        else bench.initEven += row.credit
+      }
+    }
+    if (office && row.government !== null) {
+      if (row.government === "answer") gov.answers++
+      else if (row.government === "declaration") gov.declarations++
+      else if (row.government === "bundesrat") gov.bundesrat++
+      else befragungDays.add(row.date)
     }
   }
 
   let speechCount = 0
   let wordCount = 0
   let speakWords = 0
+  let benchWords = 0
+  let govWords = 0
   for (const row of period.speeches) {
     if (row.protocolDate < from || row.protocolDate > to) continue
     speechCount++
     wordCount += row.wordCount
-    if (row.delivered) speakWords += row.wordCount
+    const office = inOffice(row.protocolDate)
+    // A member in office speaking in a Regierungsbefragung is on the
+    // government bench answering, not asking: one appearance per sitting day.
+    if (office && row.befragung) befragungDays.add(row.protocolDate)
+    if (!row.delivered) continue
+    speakWords += row.wordCount
+    if (office) govWords += row.wordCount
+    else if (onBench(row.protocolDate)) benchWords += row.wordCount
   }
 
   let cast = 0
   let eligible = 0
   let votesCast = 0
   let votesEligible = 0
+  const benchVotes = { cast: 0, eligible: 0 }
+  const govVotes = { cast: 0, eligible: 0 }
+  const excusedDates: string[] = []
   for (const row of period.ballots) {
+    if (row.excused) excusedDates.push(row.date)
     if (row.date < from || row.date > to) continue
     eligible++
     if (row.cast) cast++
     if (row.excused) continue
     votesEligible++
     if (row.cast) votesCast++
+    const tally = inOffice(row.date) ? govVotes : onBench(row.date) ? benchVotes : null
+    if (tally === null) continue
+    tally.eligible++
+    if (row.cast) tally.cast++
   }
 
   const chair = period.seats.some(
@@ -250,7 +322,48 @@ export function narrow(
 
   const days = daysInOffice(span, from, to, asOf)
   const elapsed = month === null ? 0 : elapsedDaysInMonth(month, asOf)
-  const months = month === null ? days.days / MONTH_DAYS : elapsed > 0 ? days.days / elapsed : 0
+  const months = monthsFor(days.days, month, elapsed)
+
+  let government: GovernmentInputs | undefined
+  const officeDays = daysInSpans(executive, from, to, asOf)
+  if (officeDays.days > 0) {
+    // Statutory leave in office is taken off the government exposure, as its
+    // ballots are taken off the vote count (report §6.4).
+    const leave = daysInSpans(intersectSpans(executive, leaveSpans(excusedDates)), from, to, asOf)
+    const mandateFromFormation = daysInOffice(span, benchFrom, to, asOf)
+    const benchDays = {
+      days: Math.max(0, mandateFromFormation.days - officeDays.days),
+      odd: Math.max(0, mandateFromFormation.odd - officeDays.odd),
+      even: Math.max(0, mandateFromFormation.even - officeDays.even),
+    }
+    government = {
+      officeMonths: monthsFor(officeDays.days, month, elapsed),
+      leaveMonths: monthsFor(leave.days, month, elapsed),
+      speakWords: govWords,
+      answers: gov.answers,
+      befragungen: befragungDays.size,
+      declarations: gov.declarations,
+      bundesrat: gov.bundesrat,
+      votesCast: govVotes.cast,
+      votesEligible: govVotes.eligible,
+      backbench:
+        benchDays.days > 0
+          ? {
+              months: monthsFor(benchDays.days, month, elapsed),
+              speakWords: benchWords,
+              rapporteurships: bench.rapporteurships,
+              chair,
+              initCredit: bench.initCredit,
+              initOdd: bench.initOdd,
+              initEven: bench.initEven,
+              monthsOdd: benchDays.odd / MONTH_DAYS,
+              monthsEven: benchDays.even / MONTH_DAYS,
+              votesCast: benchVotes.cast,
+              votesEligible: benchVotes.eligible,
+            }
+          : null,
+    }
+  }
 
   return {
     counts: {
@@ -277,6 +390,7 @@ export function narrow(
       monthsEven: days.even / MONTH_DAYS,
       votesCast,
       votesEligible,
+      ...(government ? { government } : {}),
     },
   }
 }
@@ -728,7 +842,7 @@ async function finaliseWindow(
   }
 
   const minExposure = month === null ? MIN_REFERENCE_MONTHS : MIN_REFERENCE_MONTH_SHARE
-  const members: ScoringMember[] = []
+  const members: Array<ScoringMember & { government: GovernmentMember | null }> = []
   const unscored: Doc<"activityScores">[] = []
   const offices_ = new Map<string, OfficeMark>()
   for (const row of rows) {
@@ -739,10 +853,18 @@ async function finaliseWindow(
       continue
     }
     const key = fraktionKey(mp.fraktion)
-    const office = officeDuring(officesBy.get(mp.internalId) ?? [], window.from, window.to)
+    const own = officesBy.get(mp.internalId) ?? []
+    const office = officeDuring(own, window.from, window.to)
     offices_.set(row.mpInternalId, office)
     const sitting = compared.has(mp.internalId)
+    // The government area (ENG-370) needs phase-1 government inputs, which a
+    // row recomputed before ENG-370 lacks; it keeps the backbench areas until
+    // its next recompute.
+    const held = inputs.government
+      ? dominantOffice(own, mp.datesInOffice, window.from, window.to, asOf)
+      : null
     members.push({
+      government: held && inputs.government ? { office: held, inputs: inputs.government } : null,
       id: row.mpInternalId,
       // Fraktionslos members and Gruppen share no reference; a key no reference
       // member carries gives them no initiatives area (weight redistributed).
@@ -762,7 +884,7 @@ async function finaliseWindow(
     })
   }
 
-  const { scores, parameters } = finaliseAreaScores(members, { frozen })
+  const { scores, parameters } = finaliseMemberScores(members, { frozen, minExposure })
   const rankedCount = members.filter((m) => m.ranked).length
   const inReference = new Map(members.map((m) => [m.id, m.inReference]))
   const byId = new Map(rows.map((row) => [row.mpInternalId, row]))
@@ -779,6 +901,7 @@ async function finaliseWindow(
         rank: score.rank,
         rankedCount,
         provisional,
+        ...(score.government ? { government: score.government } : {}),
       },
     })
   }

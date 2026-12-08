@@ -1,4 +1,5 @@
 import { type ObjectType, v } from "convex/values"
+import { type GovernmentActivity, governmentActivity } from "../lib/government-score"
 import { type ActivityBucket, bucketFor, initiativeCredit, isRapporteurship } from "../lib/scoring"
 import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"
@@ -364,7 +365,15 @@ export async function activityDates(
   wahlperiode: number,
   from: string,
   to: string,
-): Promise<Array<{ date: string; bucket: string; credit: number; rapporteur: boolean }>> {
+): Promise<
+  Array<{
+    date: string
+    bucket: string
+    credit: number
+    rapporteur: boolean
+    government: GovernmentActivity | null
+  }>
+> {
   const rows = await ctx.db
     .query("activities")
     .withIndex("by_mpInternalId_and_wahlperiode_and_date", (q) =>
@@ -381,11 +390,14 @@ export async function activityDates(
   // `credit` and `rapporteur` are the percentile score's two DIP inputs
   // (ENG-368): 1/N initiative credit, and Bundestag rapporteurships. Decided
   // here for the reason the bucket is — one place that reads an activity kind.
+  // `government` is the office holders' input (ENG-370): answers, Befragung
+  // appearances, Regierungserklärungen and Bundesrat speeches.
   return rows.map((row) => ({
     date: row.date,
     bucket: bucketForActivity(row),
     credit: initiativeCredit(row),
     rapporteur: isRapporteurship(row),
+    government: governmentActivity(row),
   }))
 }
 
