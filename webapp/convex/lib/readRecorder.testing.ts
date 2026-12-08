@@ -280,3 +280,33 @@ function le(a: unknown, b: unknown): boolean {
 function gt(a: unknown, b: unknown): boolean {
   return a !== undefined && (a as string | number) > (b as string | number)
 }
+
+/**
+ * `recordingCtx` with `patch` and `insert` over the same rows, so a mutation
+ * handler can be called as Convex would call it. Writes are applied to the
+ * fixture in place; reads are still recorded.
+ */
+export function writableCtx(tables: Record<string, Row[]>): {
+  ctx: QueryCtx
+  cost: ReadCost
+  tables: Record<string, Row[]>
+} {
+  const { ctx, cost } = recordingCtx(tables)
+  let next = 0
+  const db = ctx.db as unknown as Record<string, unknown>
+  db.patch = async (id: string, fields: Record<string, unknown>) => {
+    for (const rows of Object.values(tables)) {
+      const row = rows.find((r) => r._id === id)
+      if (row) Object.assign(row, fields)
+    }
+  }
+  db.insert = async (table: string, fields: Record<string, unknown>) => {
+    const id = `${table}-${next++}`
+    tables[table] = tables[table] ?? []
+    tables[table].push({ _id: id, ...fields } as Row)
+    return id
+  }
+  const meta = ctx as unknown as Record<string, unknown>
+  meta.runMutation = async () => null
+  return { ctx, cost, tables }
+}

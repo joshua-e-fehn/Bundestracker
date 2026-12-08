@@ -214,6 +214,7 @@ export function ExternalLink({ href, children }: { href: string; children: React
 const SECTIONS: ReadonlyArray<{ id: string; titleKey: TranslationKey }> = [
   { id: "tracks", titleKey: "about.tracks.title" },
   { id: "limits", titleKey: "about.limits.title" },
+  { id: "government", titleKey: "about.government.title" },
   { id: "sources", titleKey: "about.sources.title" },
   { id: "coverage", titleKey: "about.coverage.title" },
   { id: "matching", titleKey: "about.matching.title" },
@@ -371,7 +372,34 @@ function WhatItMisses() {
   )
 }
 
-// --- 3. data sources ------------------------------------------------------
+// --- 3. government office --------------------------------------------------
+
+/** The three tiers of "Regierungsarbeit im Parlament" and the rules that hold
+ * for all of them (ENG-370, lib/government-score.ts). */
+const GOVERNMENT_POINTS: ReadonlyArray<{ titleKey: TranslationKey; bodyKey: TranslationKey }> = [
+  { titleKey: "about.government.cabinet.title", bodyKey: "about.government.cabinet.body" },
+  { titleKey: "about.government.psts.title", bodyKey: "about.government.psts.body" },
+  { titleKey: "about.government.delegate.title", bodyKey: "about.government.delegate.body" },
+  { titleKey: "about.government.rules.title", bodyKey: "about.government.rules.body" },
+]
+
+function GovernmentOffice() {
+  const { t } = useLocale()
+
+  return (
+    <Section id="government" titleKey="about.government.title">
+      <Prose>{t("about.government.lead")}</Prose>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {GOVERNMENT_POINTS.map(({ titleKey, bodyKey }) => (
+          <Point key={titleKey} titleKey={titleKey} bodyKey={bodyKey} />
+        ))}
+      </div>
+      <CaveatNote>{t("about.government.disclosure")}</CaveatNote>
+    </Section>
+  )
+}
+
+// --- 4. data sources ------------------------------------------------------
 
 /**
  * The five sources, each with what it actually supplies.
@@ -756,6 +784,7 @@ export function AboutPage({ reliability }: { reliability?: React.ReactNode } = {
 
       <WhatIsCounted reliability={reliability} />
       <WhatItMisses />
+      <GovernmentOffice />
       <DataSources />
       <Coverage />
       <Matching />

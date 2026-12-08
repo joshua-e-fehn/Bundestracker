@@ -664,7 +664,10 @@ export const getRisingRankings = query({
     let notComparable = uncomputed
     const rows = current.flatMap(({ score, mp }) => {
       const prior = before.get(score.mpInternalId)
-      if (prior === undefined || !hasComputedScore(prior)) {
+      // A previous month below the exposure floor — or excused, every day in
+      // office on statutory leave — has no score to rise from: its 0 or its
+      // rate over a few days would turn the return into the board's top rise.
+      if (prior === undefined || !hasComputedScore(prior) || belowExposureFloor(prior)) {
         notComparable++
         return []
       }

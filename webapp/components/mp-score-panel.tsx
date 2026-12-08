@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useEffect, useState } from "react"
 import { CaveatNote } from "@/components/caveat-note"
 import { DissentBadge } from "@/components/dissent-badge"
+import { GovernmentWork } from "@/components/government-work"
 import { useLocale } from "@/components/providers/locale-provider"
 import { OfficeBadge, ScoreBreakdown, totalFor } from "@/components/score-breakdown"
 import { SourceCoverageNote } from "@/components/source-coverage-note"
@@ -211,6 +212,16 @@ export function MPScorePanel({
             </>
           )}
         </div>
+
+        {/* An office holder's government area (ENG-370): office badge, the
+            two sub-areas and the disclosure that ministry work leaves no
+            public record. Absent for everyone else. */}
+        {period.areaScores?.government ? (
+          <>
+            <Separator />
+            <GovernmentWork government={period.areaScores.government} locale={locale} />
+          </>
+        ) : null}
 
         <Separator />
 

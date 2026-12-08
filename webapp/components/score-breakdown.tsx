@@ -6,7 +6,10 @@ import { formatNumber, formatPercent } from "@/lib/bundestag"
 import type { Locale, TranslationKey } from "@/lib/i18n"
 import { t } from "@/lib/i18n"
 import {
+  areaWeightOf,
   type ScoreBreakdown as Counts,
+  DEFAULT_WEIGHTS,
+  GOVERNMENT_AREA,
   type OfficeMark,
   reweight,
   SCORE_AREAS,
@@ -80,6 +83,13 @@ function isArea(area: string): area is ScoreArea {
   return (SCORE_AREAS as readonly string[]).includes(area)
 }
 
+/** A row's label: the four areas, plus an office holder's government area
+ * (ENG-370), which replaces committee work and own initiatives. */
+function areaLabel(area: string): TranslationKey | null {
+  if (isArea(area)) return SCORE_AREA_LABELS[area]
+  return area === GOVERNMENT_AREA ? "gov.area" : null
+}
+
 /** The office badge — "Regierungsamt" / "Präsidium" — or nothing. */
 export function OfficeBadge({ office, locale }: { office: OfficeMark; locale: Locale }) {
   if (office === null) return null
@@ -105,15 +115,24 @@ export function ScoreBreakdown({
   locale: Locale
   className?: string
 }) {
-  const rows = scores.areas.filter((row) => isArea(row.area))
-  const weightOf = (area: ScoreArea, stored: number) => (weights ? weights[area] : stored)
-  const weightSum = rows.reduce((sum, row) => sum + weightOf(row.area as ScoreArea, row.weight), 0)
+  const rows = scores.areas.filter((row) => areaLabel(row.area) !== null)
+  // The weight `reweight` gives the row, so the shares shown add up to the
+  // total shown: a stored weight scaled by custom ÷ default for its area. An
+  // office holder's stored weights are not the defaults (30/60/10).
+  const weightOf = (area: string, stored: number) => {
+    if (!weights) return stored
+    const base = areaWeightOf(area, DEFAULT_WEIGHTS)
+    const custom = areaWeightOf(area, weights)
+    return base > 0 ? stored * (custom / base) : custom
+  }
+  const weightSum = rows.reduce((sum, row) => sum + weightOf(row.area, row.weight), 0)
 
   return (
     <div className={cn("flex flex-col gap-5", className)}>
       <ul className="flex flex-col gap-4">
         {rows.map((row) => {
-          const area = row.area as ScoreArea
+          const area = row.area
+          const label = areaLabel(area) as TranslationKey
           const weight = weightOf(area, row.weight)
           const share = weightSum > 0 ? (weight / weightSum) * 100 : 0
           const initiatives = area === "initiatives" ? scores.initiatives : null
@@ -121,7 +140,7 @@ export function ScoreBreakdown({
             <li key={area} className="flex flex-col gap-1.5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                 <span className="flex flex-wrap items-center gap-2 font-medium text-sm">
-                  {t(SCORE_AREA_LABELS[area], locale)}
+                  {t(label, locale)}
                   {initiatives?.estimated ? (
                     <Badge
                       variant="secondary"
@@ -154,7 +173,7 @@ export function ScoreBreakdown({
               </div>
               <Progress
                 value={Math.max(0, Math.min(100, row.percentile))}
-                aria-label={t(SCORE_AREA_LABELS[area], locale)}
+                aria-label={t(label, locale)}
               />
             </li>
           )

@@ -282,7 +282,9 @@ export async function speechDates(
   wahlperiode: number,
   from: string,
   to: string,
-): Promise<Array<{ protocolDate: string; wordCount: number; delivered: boolean }>> {
+): Promise<
+  Array<{ protocolDate: string; wordCount: number; delivered: boolean; befragung: boolean }>
+> {
   const rows = await ctx.db
     .query("speeches")
     .withIndex("by_mpInternalId_and_wahlperiode_and_protocolDate", (q) =>
@@ -296,10 +298,16 @@ export async function speechDates(
   // `delivered` is what the percentile score counts (ENG-368): a zu Protokoll
   // or §31 text was never spoken. A row from before ENG-364 lacks the flag and
   // counts as delivered — `isDelivered` in lib/scoring.ts.
+  //
+  // `befragung` marks a Regierungsbefragung turn (ENG-362). For a member in
+  // cabinet office that is an appearance on the government bench — the
+  // accountability input of the government area (ENG-370). Absent on rows
+  // from before the re-ingest, which DIP's own record covers.
   return rows.map((row) => ({
     protocolDate: row.protocolDate,
     wordCount: row.wordCount ?? 0,
     delivered: isDelivered(row),
+    befragung: row.segmentKind === "regierungsbefragung",
   }))
 }
 

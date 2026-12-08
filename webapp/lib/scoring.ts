@@ -35,6 +35,7 @@
  *    turn into dozens of replies (§5.2).
  */
 
+import type { GovernmentInputs } from "./government-score"
 import { competitionRanks } from "./ranking"
 
 /** The seven recorded counts on a score row. `convex/schema.ts` builds its
@@ -450,6 +451,9 @@ export type AreaInputs = {
   /** Named ballots cast / eligible, statutory leave removed from both. */
   votesCast: number
   votesEligible: number
+  /** Executive office inputs (ENG-370), only for a member who held executive
+   * office in the window — lib/government-score.ts. */
+  government?: GovernmentInputs
 }
 
 // --- percentiles and reliability ------------------------------------------
@@ -835,7 +839,7 @@ export function finaliseAreaScores(
     }
   })
 
-  assignRanks(scores, new Set(members.filter((m) => m.ranked).map((m) => m.id)))
+  rankByTotal(scores, new Set(members.filter((m) => m.ranked).map((m) => m.id)))
 
   const reliabilityOut: Record<string, number> = {}
   for (const [fraktion, value] of reliability) reliabilityOut[fraktion] = value
@@ -918,8 +922,14 @@ export function totalOf(areas: ReadonlyArray<{ weight: number; percentile: numbe
 }
 
 /** Competition ranks by `totalScore` descending, in place — `competitionRanks`
- * in lib/ranking.ts, the one ranking rule on the site. */
-function assignRanks(scores: MemberScore[], ranked: ReadonlySet<string>): void {
+ * in lib/ranking.ts, the one ranking rule on the site. Members outside
+ * `ranked` get null. Exported for lib/government-score.ts, which re-ranks
+ * after replacing office holders' totals. */
+export function rankByTotal(
+  scores: Array<{ id: string; totalScore: number; rank: number | null }>,
+  ranked: ReadonlySet<string>,
+): void {
+  for (const score of scores) score.rank = null
   const eligible = scores.filter((s) => ranked.has(s.id))
   eligible.sort((a, b) => b.totalScore - a.totalScore)
   const ranks = competitionRanks(eligible.map((s) => s.totalScore))
@@ -927,17 +937,41 @@ function assignRanks(scores: MemberScore[], ranked: ReadonlySet<string>): void {
 }
 
 /**
+ * The area that replaces committee work and own initiatives for a member in
+ * government office (ENG-370, lib/government-score.ts). Its default weight is
+ * theirs combined, so a user's weights carry over: weighting committee work
+ * and initiatives up weights a minister's government work up.
+ */
+export const GOVERNMENT_AREA = "government"
+
+/** The weight `weights` gives an area, the government area included. */
+export function areaWeightOf(area: string, weights: ScoreWeights): number {
+  if (area === GOVERNMENT_AREA) return weights.committee + weights.initiatives
+  return (weights as Record<string, number>)[area] ?? 0
+}
+
+/**
  * Re-weights stored area percentiles — what the browser does as a slider moves.
  * The stored init* is reused as it is: r_f and b stay frozen at the default
  * weights (§10.2), so custom weights never re-estimate the shrinkage.
+ *
+ * An area that carries its stored `weight` is scaled by custom ÷ default for
+ * its area rather than replaced: an office holder's areas are weighted
+ * 30/60/10 (or blended by time in office) rather than 35/60/5, and a backbench
+ * member's stored weight *is* the default, so for them this is the custom
+ * weight itself. Either way the default weights reproduce `totalScore`.
  */
 export function reweight(
-  areas: ReadonlyArray<{ area: string; percentile: number }>,
+  areas: ReadonlyArray<{ area: string; percentile: number; weight?: number }>,
   weights: ScoreWeights,
 ): number {
-  const entries = areas.map((a) => ({
-    weight: (weights as Record<string, number>)[a.area] ?? 0,
-    percentile: a.percentile,
-  }))
+  const entries = areas.map((a) => {
+    const custom = areaWeightOf(a.area, weights)
+    const base = areaWeightOf(a.area, DEFAULT_WEIGHTS)
+    return {
+      weight: a.weight === undefined || base <= 0 ? custom : a.weight * (custom / base),
+      percentile: a.percentile,
+    }
+  })
   return Math.round(totalOf(entries) * 100) / 100
 }
