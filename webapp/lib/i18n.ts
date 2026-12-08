@@ -816,8 +816,9 @@ const de = {
     "{share} % des Zeitraums im Regierungsamt: Der Wert mischt den Regierungswert ({government}) und den Wert als Abgeordnete/r ({backbench}) nach Monaten.",
   "gov.peers.cabinet": "Verglichen mit den übrigen Kabinettsmitgliedern.",
   "gov.peers.answering":
-    "Verglichen mit den Parlamentarischen Staatssekretärinnen und -sekretären.",
-  "gov.peers.delegate": "Verglichen mit den übrigen Staatsministerinnen und -ministern.",
+    "Reden verglichen mit allen Parlamentarischen Staatssekretärinnen und -sekretären und Staatsministerinnen und -ministern; Antworten und Bundesrat verglichen mit den Parlamentarischen Staatssekretärinnen und -sekretären.",
+  "gov.peers.delegate":
+    "Reden verglichen mit allen Parlamentarischen Staatssekretärinnen und -sekretären und Staatsministerinnen und -ministern; Bundesrat verglichen mit den Staatsministerinnen und -ministern.",
   "gov.part.cabinet.A": "Rede im Plenum (Wörter je Monat im Amt)",
   "gov.part.cabinet.B":
     "Rechenschaft: Regierungsbefragung ×3, Regierungserklärung ×2, Bundesrat ×1, Antworten ×0,1 (je Monat)",
@@ -2983,8 +2984,10 @@ const en: Dictionary = {
   "gov.share":
     "{share} % of the period in government office: the score blends the government score ({government}) and the score as a member ({backbench}) by months.",
   "gov.peers.cabinet": "Compared with the other cabinet members.",
-  "gov.peers.answering": "Compared with the Parliamentary State Secretaries.",
-  "gov.peers.delegate": "Compared with the other Ministers of State.",
+  "gov.peers.answering":
+    "Speaking compared with all Parliamentary State Secretaries and Ministers of State; answers and Bundesrat compared with the Parliamentary State Secretaries.",
+  "gov.peers.delegate":
+    "Speaking compared with all Parliamentary State Secretaries and Ministers of State; Bundesrat compared with the Ministers of State.",
   "gov.part.cabinet.A": "Plenary speaking (words per month in office)",
   "gov.part.cabinet.B":
     "Accountability: Question Time ×3, government statement ×2, Bundesrat ×1, answers ×0.1 (per month)",
