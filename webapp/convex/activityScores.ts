@@ -568,6 +568,30 @@ export function heldOffice(row: { areaScores?: { office: OfficeMark } }): boolea
   return row.areaScores?.office != null
 }
 
+/**
+ * Whether a finalised score row is below the exposure floor and so has no
+ * exact rank: fewer than `MIN_REFERENCE_MONTHS` in office in the period, or
+ * less than `MIN_REFERENCE_MONTH_SHARE` of the month for a month row.
+ *
+ * Every area is a rate per month in office, so a successor sworn in a fortnight
+ * ago — or a member with one day of the month — divides a handful of records by
+ * a tiny exposure and lands at the top of the chamber. Their percentiles stay on
+ * their profile; the boards that rank by `totalScore` leave them out and count
+ * them, the way `getNormalisedRankings` treats a mandate under
+ * `MIN_TENURE_DAYS`.
+ *
+ * Read off the row rather than recomputed: phase 2 leaves `rank` null for
+ * exactly these members among the compared ones (`finaliseWindow`), and a row
+ * with no areas is "not yet computed", not "too short".
+ */
+export function belowExposureFloor(row: {
+  areaScores?: { areas: readonly unknown[]; rank: number | null }
+}): boolean {
+  return (
+    row.areaScores !== undefined && row.areaScores.areas.length > 0 && row.areaScores.rank === null
+  )
+}
+
 /** Executive offices and the Präsidium, by `governmentOffices.kind`. */
 function officeMarkFor(kind: Doc<"governmentOffices">["kind"]): "government" | "praesidium" {
   return kind.startsWith("praesidium") ? "praesidium" : "government"
@@ -639,6 +663,11 @@ const finaliseResult = v.object({
  * the period runs — sitting. Everyone else is scored *against* it, so office
  * holders, departed and fraktionslos members are on the same scale without
  * moving anyone else's percentile.
+ *
+ * The **exact rank** is among the compared members at or above the same
+ * exposure floor. Below it a member keeps their percentiles but gets `rank:
+ * null` and stays off the score boards (`belowExposureFloor`): every area is a
+ * rate per month in office, and a fortnight's rate sorts to the top.
  *
  * Rows without phase-1 inputs (written before ENG-368 and not yet recomputed)
  * are set to 0 with an empty area list rather than left at their old
@@ -726,7 +755,10 @@ async function finaliseWindow(
         office === null &&
         sitting,
       office,
-      ranked: sitting,
+      // The exact rank needs the same minimum exposure as the reference: a
+      // rate over a fortnight is mostly noise, and would otherwise put a fresh
+      // successor at rank 1. See `belowExposureFloor`.
+      ranked: sitting && inputs.months >= minExposure,
     })
   }
 
@@ -984,6 +1016,11 @@ export const getRankings = query({
      * count scored rows through this query, and a departed member's score row
      * is still a scored row. Both home boards pass it, in both directions —
      * a departed member is not part of the comparison at either end.
+     *
+     * It also leaves out members below the exposure floor — finalised but
+     * without an exact rank (`belowExposureFloor`): a successor two weeks in
+     * office has a per-month rate that is mostly noise, and it sorts to the
+     * top. Same reason, same opt-in: not part of the comparison.
      */
     sittingOnly: v.optional(v.boolean()),
   },
@@ -1057,6 +1094,7 @@ export const getRankings = query({
         // They stay on every other board, with their badge.
         if (args.requireFullDataBasis === true && heldOffice(row)) continue
         if (compared !== null && !compared.has(mp.internalId)) continue
+        if (compared !== null && belowExposureFloor(row)) continue
         rows.push(row)
         if (rows.length >= limit) break
       }
