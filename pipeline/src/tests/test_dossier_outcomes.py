@@ -74,6 +74,7 @@ def decisions(vorgang_id: str) -> list[dict]:
         ),
         ("Annahme der Beschlussempfehlung auf Ablehnung", None, "rejectedOnRecommendation"),
         ("Annahme der Beschlussempfehlung", None, "recommendationAdopted"),
+        ("Beschlussempfehlung angenommen", None, "recommendationAdopted"),
         ("Überweisung", None, "referred"),
         ("Zustimmung", None, "adopted"),
     ],
@@ -121,6 +122,40 @@ def test_a_decision_about_something_else_is_not_the_dossiers_outcome(tenor) -> N
     # but not this dossier's: "amendment rejected" must not read as "bill
     # rejected". And an unknown tenor stays unknown — no inference.
     assert transform.classify_decision(tenor, None) is None
+
+
+@pytest.mark.parametrize(
+    ("tenor", "note"),
+    [
+        ("Ablehnung der Beschlussempfehlung", None),
+        ("Ablehnung der Beschlussempfehlung auf Ablehnung", None),
+        ("Beschlussempfehlung abgelehnt", None),
+        ("Beschlussempfehlung nicht angenommen", None),
+        # Naming the recommendation without saying it was adopted.
+        ("Beschlussempfehlung", "auf Ablehnung"),
+    ],
+)
+def test_a_refused_recommendation_says_nothing_about_the_motion(tenor, note) -> None:
+    """Rejecting the committee's recommendation is not rejecting the motion.
+
+    If the committee recommended rejection, refusing that recommendation
+    leans the other way; the record does not say which, so it stays unknown
+    instead of being read as `rejectedOnRecommendation`.
+    """
+    assert transform.classify_decision(tenor, note) is None
+
+
+def test_a_rejection_is_on_recommendation_only_if_the_recommendation_was_adopted() -> None:
+    assert (
+        transform.classify_decision("Ablehnung der Vorlage", "Ablehnung der Beschlussempfehlung")
+        == "rejected"
+    )
+    assert (
+        transform.classify_decision(
+            "Ablehnung der Vorlage", "Annahme der Beschlussempfehlung auf Ablehnung"
+        )
+        == "rejectedOnRecommendation"
+    )
 
 
 # --- events from real positions --------------------------------------------

@@ -1388,6 +1388,29 @@ _FOREIGN_DECISIONS = (
 )
 
 
+def _adopted_recommendation(folded: str) -> str | None:
+    """What an *adopted* committee recommendation says, or None.
+
+    Only `Annahme der Beschlussempfehlung …` / `Beschlussempfehlung …
+    angenommen` adopts it; the words after `Beschlussempfehlung` are its
+    content (`auf Ablehnung`). `Ablehnung der Beschlussempfehlung` is the
+    chamber *refusing* the recommendation — that says nothing about which way
+    the motion went, so it is None rather than read through as the
+    recommendation's own verdict. Expects casefolded text.
+    """
+    head, found, tail = folded.partition("beschlussempfehlung")
+    if not found:
+        return None
+    refused = (
+        "ablehnung" in head
+        or "abgelehnt" in head
+        or "nicht angenommen" in tail
+        or tail.lstrip(" ,;:").startswith("abgelehnt")
+    )
+    adopted = "annahme" in head or "angenommen" in tail
+    return tail if adopted and not refused else None
+
+
 def classify_decision(tenor: str | None, note: str | None) -> str | None:
     """A plenary `beschlusstenor` → what it says about the dossier, or None.
 
@@ -1415,13 +1438,16 @@ def classify_decision(tenor: str | None, note: str | None) -> str | None:
     if not folded or any(needle.casefold() in folded for needle in _FOREIGN_DECISIONS):
         return None
     remark = (clean_text(note) or "").casefold()
-    rejecting = "ablehnung" in folded or "abgelehnt" in folded
     if "beschlussempfehlung" in folded:
-        if rejecting or "ablehnung" in remark:
+        recommendation = _adopted_recommendation(folded)
+        if recommendation is None:
+            return None
+        if "ablehnung" in recommendation or "ablehnung" in remark:
             return "rejectedOnRecommendation"
         return "recommendationAdopted"
-    if rejecting:
-        return "rejectedOnRecommendation" if "beschlussempfehlung" in remark else "rejected"
+    if "ablehnung" in folded or "abgelehnt" in folded:
+        on_recommendation = _adopted_recommendation(remark) is not None
+        return "rejectedOnRecommendation" if on_recommendation else "rejected"
     if "ausschussfassung" in folded or "geänderter fassung".casefold() in folded:
         return "adoptedAmended"
     if "annahme" in folded or "angenommen" in folded or "zustimmung" in folded:
