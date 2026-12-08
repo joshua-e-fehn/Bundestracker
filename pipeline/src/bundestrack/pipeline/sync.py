@@ -995,11 +995,11 @@ class Pipeline:
         unchanged XML, which the hash gate would otherwise skip forever. See
         `reingest_protocols`.
 
-        After the window, the protocols still recorded as provisional
-        (ENG-365) are re-read by id, whether or not the window listed them:
-        DIP does not always restamp `aktualisiert` when the final XML replaces
-        a provisional one, so the window alone is not evidence that nothing
-        changed.
+        After the window, the protocols recorded as provisional (ENG-365) are
+        handled in two steps. First, any past `PROVISIONAL_GRACE` are marked
+        abandoned and named once in the report. Then the rest are re-read by
+        id, whether or not the window listed them. See `_recheck_provisional`
+        for why this is a bounded insurance check rather than a recovery path.
 
         ⚠ Never `/plenarprotokoll-text`: its `text` is one flat string per
         sitting, and regex-segmenting it inflates word counts by +53.6 % and
@@ -1033,6 +1033,7 @@ class Pipeline:
                 continue
             self._ingest_protocol(protocol_meta, resolver, stage, result, events)
 
+        self._abandon_expired_provisional(stage)
         self._recheck_provisional(resolver, stage, result, events, skip=visited)
 
         stage.result = result
@@ -1045,7 +1046,7 @@ class Pipeline:
         ]
         if waiting:
             stage.notes.append(
-                f"{len(waiting)} provisional protocols awaiting their final XML: "
+                f"{len(waiting)} provisional protocols re-checked for a final XML: "
                 + ", ".join(waiting)
             )
         self.state.advance(self.wahlperiode, STREAM_PROTOCOLS, seen, ceiling=self.started_at)
@@ -1124,6 +1125,7 @@ class Pipeline:
                 final_expected=(
                     protocol.final_expected.isoformat() if protocol.final_expected else None
                 ),
+                recorded_on=self.started_at.date().isoformat(),
             )
         elif self.state.settle_provisional(meta.id):
             note = f"{meta.dokumentnummer}: final protocol replaced the provisional one"
@@ -1139,14 +1141,18 @@ class Pipeline:
         *,
         skip: set[str],
     ) -> None:
-        """Re-read each provisional protocol's DIP record, re-ingesting on a new hash.
+        """Re-read each waiting provisional protocol's DIP record, re-ingesting on a new hash.
+
+        This is an insurance check, not a recovery path. The closing line
+        promises a final version by a date. As measured on 2026-12-07, that
+        version is published only as PDF and the XML is never replaced (see
+        `PROVISIONAL_GRACE`). So the annex speeches a provisional XML lacks are
+        not expected to arrive this way. The check runs only until the grace
+        period ends, in case the source ever does replace one.
 
         One metadata request per waiting sitting, sequentially through the
-        shared pacer — a handful a week, since a provisional XML is typically
-        replaced within one or two (21/14: sat 26 June, final 1 July 2025). The
-        XML is only downloaded when the hash moved, which is the ENG-310 gate
-        unchanged. A protocol whose XML did *not* change stays provisional and
-        costs nothing more than its metadata.
+        shared pacer. The XML is only downloaded when the hash moved, which is
+        the ENG-310 gate unchanged.
 
         `skip` is the protocols the window has already handled this run.
         """
@@ -1161,6 +1167,26 @@ class Pipeline:
             if self._protocol_unchanged(meta):
                 continue
             self._ingest_protocol(meta, resolver, stage, result, events)
+
+    def _abandon_expired_provisional(self, stage: StageReport) -> None:
+        """Stop re-checking provisional protocols past their grace period (ENG-365).
+
+        Each one is named once, when it expires. Its annex speeches (zu
+        Protokoll gegebene Reden, §31 statements) are missing from the
+        speeches table and are not coming from the XML. DIP's `Rede (zu
+        Protokoll gegeben)` activities still record that the MP submitted
+        one, but not its text.
+        """
+        expired = self.state.abandon_expired_provisional(self.wahlperiode, self.started_at.date())
+        if not expired:
+            return
+        names = [self.state.provisional_protocols[pid].dokumentnummer for pid in expired]
+        note = (
+            f"{len(names)} provisional protocols past their promised date with no final "
+            f"XML; annex speeches stay missing, no longer re-checked: " + ", ".join(names)
+        )
+        stage.notes.append(note)
+        logger.warning(note)
 
     # -- stage 8: votes ----------------------------------------------------
 
@@ -1992,8 +2018,9 @@ def reingest_protocols(
 
     Each sitting is upserted and then pruned to exactly its new parse, so the
     renumbered `speechIndex` leaves no stale row behind. Idempotent: a rerun
-    writes the same rows. Records any provisional XML it meets (ENG-365), so
-    the daily sync takes over the wait for the final version.
+    writes the same rows. Records any provisional XML it meets (ENG-365); one
+    whose promised date is more than `PROVISIONAL_GRACE` ago is marked
+    abandoned in the same run and named in the report.
 
     Roster first, as on every route — speeches resolve speakers against it.
     Costs one metadata walk plus one ~1.2 MB download per sitting, paced and

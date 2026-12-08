@@ -226,11 +226,12 @@ class Protocol(BaseModel):
     start_time: str | None = None
     end_time: str | None = None
     location: str | None = None
-    #: A *vorläufige* (provisional) protocol: published before the annexes were
-    #: complete, and closing with "Der gesamte und damit endgültige Stenografische
-    #: Bericht der N. Sitzung wird am … veröffentlicht" (ENG-365). Its annex
-    #: speeches are missing — 21/40's XML has 4 annexes where the final PDF has
-    #: 18 — so a sync re-checks it until the final version replaces it.
+    #: A *vorläufige* (provisional) protocol: closing with "Der gesamte und damit
+    #: endgültige Stenografische Bericht der N. Sitzung wird am … veröffentlicht"
+    #: (ENG-365). Its annex speeches are missing — 21/40's XML has 4 annexes
+    #: where the final PDF has 18 — and, as measured, the XML is never replaced:
+    #: the complete version is published as PDF only. See
+    #: `Pipeline._recheck_provisional`.
     provisional: bool = False
     #: The date that closing line promises the final version for, when legible.
     final_expected: dt.date | None = None

@@ -2718,8 +2718,7 @@ class ProvisionalProtocols(StubClient):
 
 class ProvisionalDIP(ProtocolDIP):
     """A protocol index plus `get_plenarprotokoll` by id, which the provisional
-    re-check uses — DIP does not always restamp `aktualisiert` when the final
-    XML replaces a provisional one, so the window alone cannot be trusted."""
+    re-check uses for a protocol the window did not list."""
 
     def __init__(self, protocols, by_id=None) -> None:
         super().__init__(protocols)
@@ -2731,20 +2730,83 @@ class ProvisionalDIP(ProtocolDIP):
         return self.by_id[protokoll_id]
 
 
+#: Inside the 21/14 excerpt's grace period: it promised the final version for
+#: 1 July 2025, so it is re-checked through 15 July.
+WITHIN_GRACE = datetime.fromisoformat("2025-06-30T04:00:00+00:00")
+
+
 def test_a_provisional_protocol_is_recorded_in_sync_state(tmp_path) -> None:
     dip = ProvisionalDIP([protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="prov")])
     pipeline, _, report = speech_pipeline(
         tmp_path, dip, SyncState(), ProvisionalProtocols(provisional=True)
     )
+    pipeline.started_at = WITHIN_GRACE
 
     pipeline.load_speeches(report, since=None)
 
     assert pipeline.state.provisional_ids(21) == ["5806"]
     entry = pipeline.state.provisional_protocols["5806"]
     assert entry.final_expected == "2025-07-01"
+    assert entry.recorded_on == "2025-06-30"
     assert entry.dokumentnummer == "21/90"
     (stage,) = [s for s in report.stages if s.name == "speeches"]
-    assert any("1 provisional protocols awaiting" in note for note in stage.notes)
+    assert any("1 provisional protocols re-checked" in note for note in stage.notes)
+
+
+def test_a_provisional_protocol_past_its_grace_is_abandoned_once(tmp_path) -> None:
+    """The measured case (ENG-365). On 2026-12-07 every provisional WP21 XML
+    still matched DIP's `xml_hash`, 21/14 seventeen months after its promised
+    date, because the complete protocol is published as PDF only. Past the
+    grace period the entry is named once and then costs no DIP request."""
+    meta = protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="prov")
+    dip = ProvisionalDIP([meta], by_id={"5806": meta})
+    pipeline, _, report = speech_pipeline(
+        tmp_path, dip, SyncState(), ProvisionalProtocols(provisional=True)
+    )
+    pipeline.started_at = datetime.fromisoformat("2026-12-07T04:00:00+00:00")
+
+    pipeline.load_speeches(report, since=None)
+
+    assert pipeline.state.provisional_ids(21) == []
+    assert pipeline.state.abandoned_provisional_ids(21) == ["5806"]
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert any("no longer re-checked: 21/90" in note for note in stage.notes)
+
+    # The next sync, with nothing in its window: no lookup, no repeat note.
+    dip.protocols = []
+    report = RunReport(21, "sync")
+    pipeline.load_speeches(report, since=None)
+
+    assert dip.looked_up == []
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert not any("provisional" in note for note in stage.notes)
+    assert pipeline.state.abandoned_provisional_ids(21) == ["5806"], "kept as a record"
+
+
+def test_the_grace_period_counts_from_the_promised_date_then_the_ingest_day() -> None:
+    from bundestrack.pipeline.state import PROVISIONAL_GRACE
+
+    state = SyncState()
+    state.record_provisional(
+        "a", wahlperiode=21, dokumentnummer="21/14", final_expected="2025-07-01"
+    )
+    state.record_provisional(
+        "b",
+        wahlperiode=21,
+        dokumentnummer="21/40",
+        final_expected=None,
+        recorded_on="2025-11-14",
+    )
+    state.record_provisional("c", wahlperiode=21, dokumentnummer="21/99", final_expected=None)
+    last_a = dt.date(2025, 7, 1) + PROVISIONAL_GRACE
+
+    assert state.abandon_expired_provisional(21, last_a) == []
+    assert state.abandon_expired_provisional(21, last_a + dt.timedelta(days=1)) == ["a"]
+    assert state.abandon_expired_provisional(21, dt.date(2025, 11, 28)) == []
+    assert state.abandon_expired_provisional(21, dt.date(2025, 11, 29)) == ["b"]
+    # No date at all: nothing to count from, so it is not guessed away.
+    assert state.abandon_expired_provisional(21, dt.date(2030, 1, 1)) == []
+    assert state.provisional_ids(21) == ["c"]
 
 
 def test_provisional_state_survives_a_save_and_load(tmp_path) -> None:
@@ -2762,7 +2824,9 @@ def test_provisional_state_survives_a_save_and_load(tmp_path) -> None:
 
 def test_a_provisional_protocol_outside_the_window_is_rechecked_by_id(tmp_path) -> None:
     """The window lists nothing, but the provisional sitting is re-read by id;
-    its hash moved, so the final XML is fetched, written, and the wait ends."""
+    its hash moved, so the new XML is fetched, written, and the wait ends.
+    Synthetic: no real provisional XML has been seen replaced, which is why the
+    re-check is bounded by `PROVISIONAL_GRACE`."""
     final = protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="final")
     dip = ProvisionalDIP([], by_id={"5806": final})
     state = SyncState()
@@ -2773,6 +2837,7 @@ def test_a_provisional_protocol_outside_the_window_is_rechecked_by_id(tmp_path) 
     pipeline, loader, report = speech_pipeline(
         tmp_path, dip, state, ProvisionalProtocols(provisional=False)
     )
+    pipeline.started_at = WITHIN_GRACE
 
     pipeline.load_speeches(report, since=None)
 
@@ -2791,10 +2856,13 @@ def test_an_unchanged_provisional_protocol_costs_one_metadata_request(tmp_path) 
     )
     state = SyncState()
     state.record_protocol_hash("5806", "prov")
-    state.record_provisional("5806", wahlperiode=21, dokumentnummer="21/90", final_expected=None)
+    state.record_provisional(
+        "5806", wahlperiode=21, dokumentnummer="21/90", final_expected="2025-07-01"
+    )
     pipeline, loader, report = speech_pipeline(
         tmp_path, dip, state, ProvisionalProtocols(provisional=True)
     )
+    pipeline.started_at = WITHIN_GRACE
 
     pipeline.load_speeches(report, since=None)
 
