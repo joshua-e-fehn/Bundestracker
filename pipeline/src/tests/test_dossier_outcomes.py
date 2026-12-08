@@ -75,6 +75,7 @@ def decisions(vorgang_id: str) -> list[dict]:
         ("Annahme der Beschlussempfehlung auf Ablehnung", None, "rejectedOnRecommendation"),
         ("Annahme der Beschlussempfehlung", None, "recommendationAdopted"),
         ("Überweisung", None, "referred"),
+        ("Zustimmung", None, "adopted"),
     ],
 )
 def test_a_dossier_decision_says_what_the_record_says(tenor, note, expected) -> None:
@@ -110,6 +111,9 @@ def test_adopting_a_recommendation_to_reject_is_never_an_adoption() -> None:
         "",
         None,
         "Erledigt durch Ende der Wahlperiode",
+        # Consent *refused* — it contains `Zustimmung`, and must not read as
+        # adopted (impact-data, Gesetzgebung, zuordnung BR).
+        "Versagung der Zustimmung",
     ],
 )
 def test_a_decision_about_something_else_is_not_the_dossiers_outcome(tenor) -> None:
@@ -300,6 +304,11 @@ def test_the_signature_kind_must_match_the_dossier_type(resolver) -> None:
     assert transform._dossier_role(doc["aktivitaetsart"], "Kleine Anfrage") == "signatory"
     assert transform._dossier_role("Antrag", "Gesetzgebung") is None
     assert transform._dossier_role("Gesetzentwurf", "Gesetzgebung") == "signatory"
+    # `ß` folds to `ss`: both sides must be folded, or this type loses every
+    # signatory while the other three still pass.
+    assert transform._dossier_role("Große Anfrage", "Große Anfrage") == "signatory"
+    assert transform._dossier_role(" große anfrage ", "Große Anfrage") == "signatory"
+    assert transform._dossier_role("Antrag", "Antrag") == "signatory"
     assert transform._dossier_role("Berichterstattung", "Kleine Anfrage") is None
     assert transform._dossier_role("Rede", "Antrag") is None
 
@@ -307,6 +316,19 @@ def test_the_signature_kind_must_match_the_dossier_type(resolver) -> None:
     assert role["area"] == "oversight"
     assert role["dipVorgangId"] == "341850"
     assert role["documentNumber"] == "21/9305"
+
+
+def test_a_major_inquiry_signature_becomes_an_oversight_role(resolver) -> None:
+    doc = dict(_fixture()["aktivitaeten"][3])
+    doc["person_id"] = "7227"
+    doc["aktivitaetsart"] = "Große Anfrage"
+    doc["vorgangsbezug"] = [
+        {**doc["vorgangsbezug"][0], "vorgangstyp": "Große Anfrage"},
+    ]
+    (role,) = transform.dossier_role_payloads([Aktivitaet.model_validate(doc)], resolver)
+    assert role["role"] == "signatory"
+    assert role["area"] == "oversight"
+    assert role["vorgangstyp"] == "Große Anfrage"
 
 
 def test_a_truncated_reference_list_is_flagged(resolver) -> None:

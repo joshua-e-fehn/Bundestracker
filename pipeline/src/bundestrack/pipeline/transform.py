@@ -1341,11 +1341,16 @@ DOSSIER_AREAS: dict[str, str] = {
 #: an `Antrag` activity under a bill's procedure is some other paper (an
 #: Entschließungsantrag, say), and labelling it "co-signed the bill" would
 #: assert a role the record does not show.
+#:
+#: Spelled as DIP prints them and folded at the comparison in `_dossier_role`,
+#: not stored pre-folded: `casefold` turns `ß` into `ss`, so a value written as
+#: `große anfrage` here never equals a folded `Große Anfrage` and that whole
+#: oversight type silently loses its signatories.
 _SIGNATURE_KINDS: dict[str, str] = {
-    "Gesetzgebung": "gesetzentwurf",
-    "Antrag": "antrag",
-    "Kleine Anfrage": "kleine anfrage",
-    "Große Anfrage": "große anfrage",
+    "Gesetzgebung": "Gesetzentwurf",
+    "Antrag": "Antrag",
+    "Kleine Anfrage": "Kleine Anfrage",
+    "Große Anfrage": "Große Anfrage",
 }
 
 #: Rapporteurs are recorded on committee reports, which exist for bills and
@@ -1371,6 +1376,9 @@ _FOREIGN_DECISIONS = (
     "vermittlungsausschuss",
     "zurückverweisung",
     "einwendungen",
+    # The Bundesrat refusing consent. Listed because the word `Zustimmung` in
+    # it would otherwise read as an adoption — the opposite of what it says.
+    "versagung",
 )
 
 
@@ -1571,7 +1579,8 @@ def promulgation_event_payloads(vorgang: Vorgang) -> Iterator[Payload]:
 
 def _dossier_role(aktivitaetsart: str, vorgangstyp: str) -> str | None:
     kind = aktivitaetsart.strip().casefold()
-    if _SIGNATURE_KINDS.get(vorgangstyp) == kind:
+    expected = _SIGNATURE_KINDS.get(vorgangstyp)
+    if expected is not None and expected.casefold() == kind:
         return "signatory"
     if kind == "berichterstattung" and vorgangstyp in _RAPPORTEUR_TYPES:
         return "rapporteur"
