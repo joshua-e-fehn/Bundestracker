@@ -341,6 +341,12 @@ ingestionRoute("committee-referrals", internal.committeeReferrals.upsertCommitte
  * convex/voteExplanations.ts.
  */
 ingestionRoute("vote-explanations", internal.voteExplanations.upsertVoteExplanations)
+// Documented contributions and outcomes (ENG-371) — an unscored read model.
+// Roles need the roster (they `requireMandate`); dossiers and events name no
+// MP and may arrive in any order.
+ingestionRoute("dossiers", internal.dossiers.upsertDossiers)
+ingestionRoute("dossier-events", internal.dossiers.upsertDossierEvents)
+ingestionRoute("dossier-roles", internal.dossiers.upsertDossierRoles)
 ingestionRoute("activities", internal.activities.upsertActivities)
 ingestionRoute("activity-events", internal.activityEvents.addActivityEvents)
 ingestionRoute("scores", internal.activityScores.upsertScore)

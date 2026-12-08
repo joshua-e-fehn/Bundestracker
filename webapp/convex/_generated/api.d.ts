@@ -15,6 +15,7 @@ import type * as auth from "../auth.js";
 import type * as committeeReferrals from "../committeeReferrals.js";
 import type * as committees from "../committees.js";
 import type * as crons from "../crons.js";
+import type * as dossiers from "../dossiers.js";
 import type * as feed from "../feed.js";
 import type * as feedback from "../feedback.js";
 import type * as http from "../http.js";
@@ -54,6 +55,7 @@ declare const fullApi: ApiFromModules<{
   committeeReferrals: typeof committeeReferrals;
   committees: typeof committees;
   crons: typeof crons;
+  dossiers: typeof dossiers;
   feed: typeof feed;
   feedback: typeof feedback;
   http: typeof http;
