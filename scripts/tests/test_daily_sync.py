@@ -340,10 +340,6 @@ WRITERS = [
     "python -m bundestrack.cli -v backfill --wp 19",
     "python -m bundestrack.cli --verbose --dry-run sync",
     "python -m bundestrack.cli backfill-vote-vorgang --wp 21",
-    # Added with ENG-366/367: each pages a bundestag.de host and posts the roster.
-    "python -m bundestrack.cli resync-activities --wp 21",
-    "python -m bundestrack.cli -v offices --wp 19",
-    "python -m bundestrack.cli backfill-signers --wp 21",
     # The console script, as the kernel records it: shebang interpreter first.
     "/opt/data/workspace/Bundestrack/.pixi/envs/default/bin/python3.13 "
     "/opt/data/workspace/Bundestrack/.pixi/envs/default/bin/bundestrack -v sync",
