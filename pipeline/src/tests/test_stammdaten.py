@@ -207,6 +207,47 @@ def test_an_unknown_role_ranks_below_every_known_one() -> None:
     assert seat.role == "Stellvertretendes Mitglied"
 
 
+def test_one_seat_per_committee_when_listed_under_two_start_dates() -> None:
+    """Convex keys a seat on `(MP, period, committee)`, so two listings of one
+    committee would overwrite each other. The real shape of bt-11003142 on the
+    2026-04-29 dump: Obmann from 7 Oct, also a substitute from 4 Nov."""
+    name = "UA Krisenprävention"
+    for ordering in ((0, 1), (1, 0)):
+        listings = [
+            CommitteeMembership(
+                kind="Unterausschuss", name=name, role="Obmann", start_date=dt.date(2025, 10, 7)
+            ),
+            CommitteeMembership(
+                kind="Unterausschuss",
+                name=name,
+                role="Stellvertretendes Mitglied",
+                start_date=dt.date(2025, 11, 4),
+            ),
+        ]
+        mandate = Mandate(wahlperiode=21, institutions=[listings[i] for i in ordering])
+        (seat,) = mandate.committees()
+        assert seat.role == "Obmann"
+        assert seat.start_date == dt.date(2025, 10, 7)
+
+
+def test_a_seat_still_held_beats_an_ended_senior_one() -> None:
+    ended_chair = CommitteeMembership(
+        kind="Ausschuss",
+        name="Haushaltsausschuss",
+        role="Vorsitzender",
+        start_date=dt.date(2025, 5, 21),
+        end_date=dt.date(2025, 12, 15),
+    )
+    current = CommitteeMembership(
+        kind="Ausschuss",
+        name="Haushaltsausschuss",
+        role="Stellvertretendes Mitglied",
+        start_date=dt.date(2026, 3, 24),
+    )
+    (seat,) = Mandate(wahlperiode=21, institutions=[ended_chair, current]).committees()
+    assert seat is current
+
+
 def test_chair_roles_are_the_chairs_and_deputies_of_both_genders() -> None:
     assert {
         "Vorsitzender",
