@@ -115,11 +115,15 @@ GERMAN_MONTHS = {
     )
 }
 
-#: The agenda headings that mark question time. A Fragestunde item is headed
-#: `<p klasse="T_fett">Fragestunde</p>` (or `T_NaS` / `T_ZP_NaS`), a government
-#: Q&A `Befragung der Bundesregierung`; both are printed as the item's first few
-#: title paragraphs (151 + 152 items across WP19–21, one carrying both).
-QUESTION_TIME_HEADINGS = ("Fragestunde", "Befragung der Bundesregierung")
+#: The agenda headings that mark question time, printed as the item's first few
+#: title paragraphs. A Fragestunde item is headed `<p klasse="T_fett">Fragestunde
+#: </p>` (or `T_NaS` / `T_ZP_NaS`) and prints its turns *outside* `<rede>`; a
+#: Regierungsbefragung is headed `Befragung der Bundesregierung` and prints them
+#: *inside* `<rede>` — 13 030 `<rede>` and 19 bare turns across its 152 WP19–21
+#: items, against 0 `<rede>` in the 151 Fragestunde items. 20/136 TOP 1 carries
+#: both headings, in that order.
+FRAGESTUNDE_HEADING = "Fragestunde"
+REGIERUNGSBEFRAGUNG_HEADING = "Befragung der Bundesregierung"
 
 
 def normalise_text(value: str | None) -> str:
@@ -212,9 +216,13 @@ class ProtocolClient(BundestagClient):
            outside any `<rede>` (ENG-362). Fragestunde is recorded this way: the
            asking MP and the answering Parl. Staatssekretär alternate as bare
            `<p klasse="redner">` paragraphs between the chair's `<name>` lines.
-           Walking `<rede>` alone dropped every one of them — 64 turns and 7 510
-           words in 21/85, ~168 000 words across WP21, 55 % of them government
-           answers. The same two attribution rules apply, so the walk is shared.
+           Walking `<rede>` alone dropped every one of them — 64 turns and 6 266
+           words in 21/85. The same two attribution rules apply, so the walk
+           is shared.
+
+        Every turn's `kind` is its agenda item's question-time heading when it
+        has one — `FRAGESTUNDE` or `REGIERUNGSBEFRAGUNG`, inside `<rede>` or
+        not — and otherwise `REDE` inside a `<rede>`, `OTHER` outside one.
 
         `speech_index` counts across both in document order, so a sitting's
         numbering changes the first time it is re-parsed with this — which is
@@ -230,11 +238,16 @@ class ProtocolClient(BundestagClient):
             *,
             rede: ET.Element | None,
             topic: str | None,
-            kind: SegmentKind,
+            question_time: SegmentKind | None,
             zu_protokoll: bool,
         ) -> None:
             speaker: Speaker | None = None
             buffer: list[str] = []
+            # Question time is a property of the agenda item, not of the XML
+            # nesting: a Regierungsbefragung prints its turns inside `<rede>`,
+            # a Fragestunde outside one, and both are question time. Outside
+            # it, the structure decides.
+            kind = question_time or (SegmentKind.REDE if rede is not None else SegmentKind.OTHER)
 
             def flush() -> None:
                 if speaker is None or not buffer:
@@ -269,9 +282,18 @@ class ProtocolClient(BundestagClient):
                         child,
                         rede=child,
                         topic=topics.get(id(child)),
-                        kind=SegmentKind.REDE,
+                        question_time=question_time,
                         zu_protokoll=zu_protokoll,
                     )
+                elif rede is None and (heading := _question_time_heading(child)) is not None:
+                    # An agenda item's heading, which precedes its turns. One
+                    # item can carry two: 20/136 TOP 1 is a Befragung (in
+                    # `<rede>`) and then, under a second heading, a Fragestunde
+                    # (outside it) — so the kind follows document order.
+                    flush()
+                    buffer = []
+                    question_time = heading
+                    kind = heading
                 elif child.tag == "p" and child.get("klasse") == SPEAKER_PARAGRAPH_CLASS:
                     flush()
                     buffer = []
@@ -297,7 +319,7 @@ class ProtocolClient(BundestagClient):
                 block,
                 rede=None,
                 topic=normalise_text(block.get("top-id")) or None,
-                kind=_question_time_kind(block),
+                question_time=None,
                 zu_protokoll=False,
             )
 
@@ -317,7 +339,7 @@ class ProtocolClient(BundestagClient):
                 rede,
                 rede=rede,
                 topic=topics.get(id(rede)),
-                kind=SegmentKind.REDE,
+                question_time=None,
                 zu_protokoll=id(rede) in written,
             )
 
@@ -421,21 +443,23 @@ def _promised_date(text: str) -> date | None:
         return None
 
 
-def _question_time_kind(block: ET.Element) -> SegmentKind:
-    """`FRAGESTUNDE` for a question-time agenda item, `OTHER` for anything else.
+def _question_time_heading(element: ET.Element) -> SegmentKind | None:
+    """The question-time kind an agenda heading opens, or None for any other element.
 
     Read from the item's title paragraphs (`klasse` starting `T_`), not from
     its prose: a debate *about* the Fragestunde rules mentions the word in a
-    longer title (`hier: Abschaffung der Fragestunde`) and is not one.
+    longer title (`hier: Abschaffung der Fragestunde`) and is not one. Across
+    WP19–21 no such heading sits inside a `<rede>`, and only one follows a turn
+    in its item (20/136, see `_parse_speeches`).
     """
-    for paragraph in block.findall("p"):
-        klasse = paragraph.get("klasse") or ""
-        if not klasse.startswith("T_"):
-            continue
-        title = normalise_text("".join(paragraph.itertext()))
-        if title == QUESTION_TIME_HEADINGS[0] or title.startswith(QUESTION_TIME_HEADINGS[1]):
-            return SegmentKind.FRAGESTUNDE
-    return SegmentKind.OTHER
+    if element.tag != "p" or not (element.get("klasse") or "").startswith("T_"):
+        return None
+    title = normalise_text("".join(element.itertext()))
+    if title == FRAGESTUNDE_HEADING:
+        return SegmentKind.FRAGESTUNDE
+    if title.startswith(REGIERUNGSBEFRAGUNG_HEADING):
+        return SegmentKind.REGIERUNGSBEFRAGUNG
+    return None
 
 
 def _parse_speaker(paragraph: ET.Element) -> Speaker | None:

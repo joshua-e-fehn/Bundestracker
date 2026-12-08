@@ -46,24 +46,30 @@ SPEAKER_PARAGRAPH_CLASS = "redner"
 
 
 class SegmentKind(StrEnum):
-    """Where in the protocol a segment sits — the `speeches.segmentKind` column.
+    """What kind of turn a segment is — the `speeches.segmentKind` column.
 
-    Structural first, because that is what the XML states without inference:
-    a turn either sits inside a `<rede>` element or directly under its agenda
-    item. Turns outside `<rede>` are then split by *which* agenda item, because
-    the two populations behave nothing alike (ENG-362):
+    Question time is decided by the *agenda item*, never by the XML nesting,
+    because the two question-time formats nest differently (ENG-362): a
+    Regierungsbefragung prints its turns inside `<rede>`, a Fragestunde
+    outside one. Classifying by nesting would label the same kind of exchange
+    two ways and hide almost all of the Regierungsbefragung among debate
+    speeches.
 
-    - `FRAGESTUNDE` — question time: the agenda item is headed `Fragestunde` or
-      `Befragung der Bundesregierung`. Almost every outside-`<rede>` turn in
-      WP19–21 is here: 11 112 of the 11 211 measured, all of them Fragestunde
-      exchanges between an asking MP and a Parl. Staatssekretär.
-    - `OTHER` — the rest: procedural speeches at `<sitzungsbeginn>` (a
-      Geschäftsordnung debate before the agenda) and the odd unannounced reply
-      in a debate, ~100 turns across three periods.
+    - `FRAGESTUNDE` — an item headed `Fragestunde`: an MP's tabled oral
+      question, a Parl. Staatssekretär's answer, and follow-ups. Printed outside
+      `<rede>`.
+    - `REGIERUNGSBEFRAGUNG` — an item headed `Befragung der Bundesregierung`: a
+      minister (or the chancellor) answering MPs' unscripted questions. Printed
+      inside `<rede>`, one per exchange — 21/85 TOP 1 is 73 of them.
+    - `REDE` — any other turn inside a `<rede>`: a debate speech, or an annex
+      speech (see `Speech.zu_protokoll`).
+    - `OTHER` — any other turn outside a `<rede>`: procedural speeches at
+      `<sitzungsbeginn>` and the odd unannounced reply, ~100 turns across WP19–21.
     """
 
     REDE = "rede"
     FRAGESTUNDE = "fragestunde"
+    REGIERUNGSBEFRAGUNG = "regierungsbefragung"
     OTHER = "other"
 
 
@@ -125,7 +131,7 @@ class Speech(BaseModel):
     #: Neither was spoken; by `anlagen-typ`, 15 of 21/90's 17 annex speeches are
     #: §31 statements (report-weights.md §10).
     zu_protokoll: bool = False
-    #: Inside a `<rede>`, or a question-time / other turn outside one (ENG-362).
+    #: Question time by agenda item, else inside / outside a `<rede>` (ENG-362).
     kind: SegmentKind = SegmentKind.REDE
 
     @property

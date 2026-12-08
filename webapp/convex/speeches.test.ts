@@ -65,6 +65,19 @@ describe("the speech segment tags", () => {
     expect(fields.segmentKind?.isOptional).toBe("optional")
   })
 
+  test("segmentKind accepts both question-time formats", () => {
+    // Fragestunde turns sit outside `<rede>` and Regierungsbefragung turns
+    // inside it. The pipeline sends both, and an unknown literal would reject
+    // the whole batch.
+    const members = (speechInput.segmentKind as unknown as { members: { value: string }[] }).members
+    expect(members.map((m) => m.value).sort()).toEqual([
+      "fragestunde",
+      "other",
+      "rede",
+      "regierungsbefragung",
+    ])
+  })
+
   test("the pre-existing speech columns keep their validators", () => {
     // Narrowing any of these would reject rows already stored.
     for (const field of ["mpInternalId", "protocolDate", "wahlperiode", "sitzungnr"]) {

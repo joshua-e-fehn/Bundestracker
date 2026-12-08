@@ -338,7 +338,7 @@ type SpeechRow = {
     wordCount: number | null
     topic: string | null
     zuProtokoll?: boolean
-    segmentKind?: "rede" | "fragestunde" | "other"
+    segmentKind?: "rede" | "fragestunde" | "regierungsbefragung" | "other"
     createdAt: number
   }
   name: string

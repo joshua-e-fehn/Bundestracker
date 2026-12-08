@@ -708,13 +708,23 @@ export const speechInput = {
    */
   zuProtokoll: v.optional(v.boolean()),
   /**
-   * Where the turn sits in the protocol (ENG-362): `rede` inside a `<rede>`
-   * element; `fragestunde` a question-time turn (Fragestunde, Befragung der
-   * Bundesregierung) printed outside any `<rede>`; `other` any other turn
-   * outside one. Optional for the same reason as `zuProtokoll`; absent rows
-   * predate the fix and are all `rede`, because nothing else was parsed.
+   * What kind of turn this is (ENG-362). Question time is read from the agenda
+   * item, not the XML nesting: `fragestunde` (tabled oral questions, printed
+   * outside `<rede>`) and `regierungsbefragung` (Befragung der
+   * Bundesregierung, printed inside `<rede>`). Otherwise `rede` for a turn
+   * inside a `<rede>` element and `other` for one outside it. Optional for the
+   * same reason as `zuProtokoll`: absent means "not yet re-ingested", and such
+   * a row may be a Regierungsbefragung turn the old parser could not tell
+   * apart.
    */
-  segmentKind: v.optional(v.union(v.literal("rede"), v.literal("fragestunde"), v.literal("other"))),
+  segmentKind: v.optional(
+    v.union(
+      v.literal("rede"),
+      v.literal("fragestunde"),
+      v.literal("regierungsbefragung"),
+      v.literal("other"),
+    ),
+  ),
 }
 
 export const questionInput = {

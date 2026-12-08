@@ -198,8 +198,9 @@ def test_fragestunde_turns_outside_any_rede_are_parsed(fragestunde) -> None:
     words; Tino Sorge spoke 3 498 of them, against 177 recorded for his whole
     term before the fix."""
     kinds = [s.kind for s in fragestunde.speeches]
-    assert kinds.count(SegmentKind.REDE) == 2
+    assert kinds.count(SegmentKind.REGIERUNGSBEFRAGUNG) == 1
     assert kinds.count(SegmentKind.FRAGESTUNDE) == 18
+    assert kinds.count(SegmentKind.REDE) == 1
     question_time = [s for s in fragestunde.speeches if s.kind is SegmentKind.FRAGESTUNDE]
     assert all(s.rede_id is None for s in question_time), "there is no <rede> to name"
     assert {s.topic for s in question_time} == {"Tagesordnungspunkt 2"}
@@ -244,6 +245,45 @@ def test_segments_are_numbered_across_both_kinds_in_document_order(fragestunde) 
     assert [s.speech_index for s in fragestunde.speeches] == list(range(len(fragestunde.speeches)))
     assert fragestunde.speeches[0].speaker.nachname == "Merz"
     assert fragestunde.speeches[-1].speaker.nachname == "Linnemann"
+
+
+def test_regierungsbefragung_turns_inside_rede_are_question_time(fragestunde) -> None:
+    """21/85 TOP 1 is a Befragung der Bundesregierung printed as `<rede>`
+    elements, 73 of them on the full sitting. Question time is decided by the
+    agenda item, so these are not filed among debate speeches, and they are
+    kept apart from the Fragestunde, which is a different format."""
+    merz = fragestunde.speeches[0]
+    assert merz.speaker.nachname == "Merz"
+    assert merz.rede_id == "ID218500100"
+    assert merz.topic == "Tagesordnungspunkt 1"
+    assert merz.kind is SegmentKind.REGIERUNGSBEFRAGUNG
+    debate = fragestunde.speeches[-1]
+    assert (debate.topic, debate.kind) == ("Zusatzpunkt 1", SegmentKind.REDE)
+
+
+def test_an_item_with_both_headings_switches_kind_at_the_second() -> None:
+    """20/136 TOP 1 is the one item in WP19–21 with both headings: a
+    Regierungsbefragung in `<rede>`, then `Fragestunde` and its bare turns."""
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <dbtplenarprotokoll wahlperiode="20" sitzung-nr="136" sitzung-datum="29.11.2023">
+      <sitzungsverlauf><tagesordnungspunkt top-id="Tagesordnungspunkt 1">
+        <p klasse="T_fett">Befragung der Bundesregierung</p>
+        <rede id="ID2013600100">
+          <p klasse="redner"><redner id="11000001"><name><nachname>A</nachname>
+            </name></redner>A:</p>
+          <p klasse="J_1">Antwort der Regierung.</p>
+        </rede>
+        <p klasse="T_fett">Fragestunde</p>
+        <p klasse="T_Drs">Drucksache 20/9233</p>
+        <p klasse="redner"><redner id="11000002"><name><nachname>B</nachname></name></redner>B:</p>
+        <p klasse="J_1">Antwort auf die Frage.</p>
+      </tagesordnungspunkt></sitzungsverlauf>
+    </dbtplenarprotokoll>"""
+
+    befragung, frage = ProtocolClient.parse(xml).speeches
+
+    assert (befragung.speaker.id, befragung.kind) == ("11000001", SegmentKind.REGIERUNGSBEFRAGUNG)
+    assert (frage.speaker.id, frage.kind) == ("11000002", SegmentKind.FRAGESTUNDE)
 
 
 def test_a_speaker_is_not_carried_from_outside_a_rede_into_one() -> None:
