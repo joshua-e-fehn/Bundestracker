@@ -6,6 +6,7 @@ import { ActivityHeatmap } from "@/components/activity-heatmap"
 import { FollowButton } from "@/components/follow-button"
 import { FraktionBadge } from "@/components/fraktion-badge"
 import { MPCommittees } from "@/components/mp-committees"
+import { MPDocumentedOutcomes } from "@/components/mp-documented-outcomes"
 import { MPPhoto, MPPhotoCredit } from "@/components/mp-photo"
 import { MPRecentRecords } from "@/components/mp-recent-records"
 import { MPScorePanel } from "@/components/mp-score-panel"
@@ -292,6 +293,12 @@ export function MPProfile({
             wahlperiode={wahlperiode}
             current={current}
           />
+
+          {/* Last, and outside the score panel on purpose: documented roles
+              and outcomes are not scored, ranked or compared (ENG-371), and
+              placing them beside the score would invite reading them as part
+              of it. */}
+          <MPDocumentedOutcomes mpInternalId={mp.internalId} wahlperiode={wahlperiode} />
         </div>
       </div>
     </div>

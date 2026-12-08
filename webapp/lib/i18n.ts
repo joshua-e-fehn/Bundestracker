@@ -2456,6 +2456,50 @@ const de = {
   "feedback.success.close": "Schließen",
   "feedback.publicNote":
     "Kurzfassung und Beschreibung werden öffentlich sichtbar. E-Mail-Adresse und Bildschirmfoto nicht.",
+
+  // Dokumentierte Beiträge und Ergebnisse (ENG-371) — ohne Wertung.
+  "documented.title": "Dokumentierte Beiträge und Ergebnisse",
+  "documented.explainer":
+    "Wir zeigen belegte Rollen und parlamentarische Ergebnisse. Ein Beschluss beweist nicht, wer ihn bewirkt hat. Nicht alle Verhandlungen und Beiträge werden namentlich veröffentlicht.",
+  "documented.unscored":
+    "Nicht Teil der Aktivitätsbewertung, ohne Rang und ohne Vergleich. Gesetzentwürfe der Bundesregierung und gemeinsame Vorlagen der Koalitionsfraktionen nennen in der Regel keine einzelnen Abgeordneten.",
+  "documented.filterLabel": "Nach Bereich filtern",
+  "documented.filter.all": "Alle",
+  "documented.filter.legislative": "Gesetzgebung und Anträge",
+  "documented.filter.oversight": "Kontrolle (Anfragen)",
+  "documented.empty":
+    "Keine zuordenbaren Einträge in den erfassten Daten. Das heißt nicht, dass kein Beitrag geleistet wurde: Viele Vorlagen werden nur im Namen einer Fraktion oder der Bundesregierung veröffentlicht.",
+  "documented.role.rapporteur": "Berichterstattung",
+  "documented.role.signatory": "Namentlich unterzeichnet",
+  "documented.role.inquiry": "Kleine Anfrage",
+  "documented.role.majorInquiry": "Große Anfrage",
+  "documented.outcome.promulgatedIn": "Gesetz verkündet ({reference})",
+  "documented.outcome.promulgated": "Gesetz verkündet",
+  "documented.outcome.bill.adopted": "Gesetzentwurf vom Bundestag angenommen",
+  "documented.outcome.bill.adoptedAmended": "Gesetzentwurf in geänderter Fassung angenommen",
+  "documented.outcome.bill.rejected": "Gesetzentwurf abgelehnt",
+  "documented.outcome.bill.rejectedOnRecommendation":
+    "Gesetzentwurf abgelehnt (Beschlussempfehlung auf Ablehnung angenommen)",
+  "documented.outcome.motion.adopted": "Antrag angenommen",
+  "documented.outcome.motion.adoptedAmended": "Antrag in geänderter Fassung angenommen",
+  "documented.outcome.motion.rejected": "Antrag abgelehnt",
+  "documented.outcome.motion.rejectedOnRecommendation":
+    "Antrag abgelehnt (Beschlussempfehlung auf Ablehnung angenommen)",
+  "documented.outcome.recommendationAdopted": "Beschlussempfehlung angenommen",
+  "documented.outcome.decided": "Beschluss gefasst",
+  "documented.outcome.referred": "An Ausschüsse überwiesen",
+  "documented.outcome.recommendationPublished": "Beschlussempfehlung liegt vor",
+  "documented.outcome.answered": "Antwort der Bundesregierung erhalten",
+  "documented.outcome.noAnswerYet": "Noch keine Antwort veröffentlicht",
+  "documented.outcome.noDecisionYet": "Noch kein Beschluss veröffentlicht",
+  "documented.outcome.notFetched": "Verlauf noch nicht abgerufen",
+  "documented.status": "DIP-Beratungsstand: {status}",
+  "documented.initiative": "Eingebracht von: {initiative}",
+  "documented.namedOn": "Genannt auf Drucksache {number}",
+  "documented.truncated":
+    "DIP listet für diesen Eintrag mehr Vorgänge, als die Schnittstelle ausgibt; weitere Zuordnungen können fehlen.",
+  "documented.viewSource": "Dokument öffnen",
+  "documented.showMore": "Weitere Einträge laden",
 } as const
 
 /**
@@ -4057,6 +4101,50 @@ const en: Dictionary = {
   "feedback.success.close": "Close",
   "feedback.publicNote":
     "Your summary and description become publicly visible. Your email address and screenshot do not.",
+
+  // Documented contributions and outcomes (ENG-371) — unscored.
+  "documented.title": "Documented contributions and outcomes",
+  "documented.explainer":
+    "We show documented roles and parliamentary outcomes. A decision does not prove which individual made it happen. Not all contributions and negotiations are published under a person’s name.",
+  "documented.unscored":
+    "Not part of the activity score, with no rank and no comparison. Federal-government bills and joint coalition filings usually name no individual member.",
+  "documented.filterLabel": "Filter by area",
+  "documented.filter.all": "All",
+  "documented.filter.legislative": "Legislation and motions",
+  "documented.filter.oversight": "Oversight (inquiries)",
+  "documented.empty":
+    "No attributable records in the data covered. That does not mean no contribution: many papers are published only in the name of a parliamentary group or the federal government.",
+  "documented.role.rapporteur": "Rapporteur",
+  "documented.role.signatory": "Named signatory",
+  "documented.role.inquiry": "Minor interpellation (Kleine Anfrage)",
+  "documented.role.majorInquiry": "Major interpellation (Große Anfrage)",
+  "documented.outcome.promulgatedIn": "Law promulgated ({reference})",
+  "documented.outcome.promulgated": "Law promulgated",
+  "documented.outcome.bill.adopted": "Bill passed by the Bundestag",
+  "documented.outcome.bill.adoptedAmended": "Bill passed in amended form",
+  "documented.outcome.bill.rejected": "Bill rejected",
+  "documented.outcome.bill.rejectedOnRecommendation":
+    "Bill rejected (recommendation to reject adopted)",
+  "documented.outcome.motion.adopted": "Motion adopted",
+  "documented.outcome.motion.adoptedAmended": "Motion adopted in amended form",
+  "documented.outcome.motion.rejected": "Motion rejected",
+  "documented.outcome.motion.rejectedOnRecommendation":
+    "Motion rejected (recommendation to reject adopted)",
+  "documented.outcome.recommendationAdopted": "Committee recommendation adopted",
+  "documented.outcome.decided": "Decision taken",
+  "documented.outcome.referred": "Referred to committee",
+  "documented.outcome.recommendationPublished": "Committee recommendation published",
+  "documented.outcome.answered": "Federal government’s answer received",
+  "documented.outcome.noAnswerYet": "No answer published yet",
+  "documented.outcome.noDecisionYet": "No decision published yet",
+  "documented.outcome.notFetched": "Procedure history not fetched yet",
+  "documented.status": "DIP status: {status}",
+  "documented.initiative": "Introduced by: {initiative}",
+  "documented.namedOn": "Named on printed paper {number}",
+  "documented.truncated":
+    "DIP lists more procedures for this record than its interface returns; further links may be missing.",
+  "documented.viewSource": "Open document",
+  "documented.showMore": "Load more entries",
 }
 
 export const dictionaries: Record<Locale, Dictionary> = { de, en }
