@@ -10,8 +10,8 @@ import type { EventType } from "./taxonomy"
  * `activity` catch-all rather than `speech`, so nothing reading the feed by
  * kind — the "speeches" filter, the per-event score below — mistakes it for
  * Bundestag speaking. The pipeline mints it (`BUNDESRAT_REFERENCE` in
- * pipeline/transform.py); the feed labels it and `scoreEvent` declines to
- * score it.
+ * pipeline/transform.py), and prefixes the title with `Bundesrat: ` so every
+ * surface showing it names the chamber; `scoreEvent` declines to score it.
  */
 export const BUNDESRAT_REFERENCE = "dipAktivitaetBR"
 

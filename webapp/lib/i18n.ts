@@ -419,7 +419,6 @@ const de = {
     "Diese Aktivitätsart ist in der Gewichtung noch nicht erfasst. Sie wird gezählt und ausgewiesen, statt still mit null zu gewichten.",
   "feed.score.reason.bundesrat":
     "Im Bundesrat, nicht im Bundestag gesprochen. Der Aktivitätswert misst Arbeit im Bundestag, daher zählt dieser Eintrag dort nicht.",
-  "feed.chamber.bundesrat": "Bundesrat",
 
   // --- sorting and filtering the feed --------------------------------------
 
@@ -2694,7 +2693,6 @@ const en: Dictionary = {
     "This activity kind is not yet covered by the weighting. It is counted and surfaced rather than silently weighted as zero.",
   "feed.score.reason.bundesrat":
     "Spoken in the Bundesrat, not the Bundestag. The activity score measures work in the Bundestag, so this entry does not count towards it.",
-  "feed.chamber.bundesrat": "Bundesrat (Federal Council)",
 
   "feed.sort.label": "Sort",
   "feed.sort.chronological": "Newest first",

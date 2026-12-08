@@ -3483,6 +3483,14 @@ def test_a_bundesrat_speech_never_reaches_the_feed_as_a_bundestag_speech(linked)
     )
     assert event["eventType"] == "activity"
     assert event["referenceType"] == transform.BUNDESRAT_REFERENCE
+    # Named in the title, so a surface that ignores `referenceType` (the home
+    # preview, search reasons) still says which chamber.
+    assert event["title"] == "Bundesrat: Rede"
+
+
+def test_a_bundestag_event_title_is_the_bare_activity_kind(linked) -> None:
+    (event,) = transform.activity_event_payloads([bundesrat_record()], linked)
+    assert event["title"] == "Rede"
 
 
 def test_a_bundesrat_record_by_a_land_minister_is_not_stored(linked) -> None:

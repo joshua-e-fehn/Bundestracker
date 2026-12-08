@@ -1075,6 +1075,10 @@ CHAMBER_BR = "BR"
 #: `BUNDESRAT_REFERENCE` in webapp/lib/taxonomy.ts.
 BUNDESRAT_REFERENCE = "dipAktivitaetBR"
 
+#: Prefixed to a Bundesrat event's title (`Bundesrat: Rede`), so the chamber is
+#: named wherever the title is shown.
+BUNDESRAT_TITLE_PREFIX = "Bundesrat: "
+
 
 def document_number(aktivitaet: Aktivitaet) -> str | None:
     """The Drucksache an activity was published under, for co-signer counting.
@@ -1407,14 +1411,18 @@ def activity_event_payloads(
         internal = resolver.from_dip_person_id(aktivitaet.person_id)
         if internal is None:
             continue
+        kind = clean_text(aktivitaet.aktivitaetsart) or aktivitaet.aktivitaetsart
         yield {
             "mpInternalId": internal,
             "eventType": "activity" if bundesrat else event_type_for(aktivitaet.aktivitaetsart),
             "date": aktivitaet.datum.isoformat(),
             # The activity kind is the headline; the document title is the
             # detail. `aktivitaet.titel` is the MP's name and is used for
-            # neither (§3.5).
-            "title": clean_text(aktivitaet.aktivitaetsart) or aktivitaet.aktivitaetsart,
+            # neither (§3.5). A Bundesrat headline names the chamber: DIP calls
+            # the speech `Rede`, exactly as it calls a Bundestag one, and not
+            # every surface showing the title (home preview, search reasons,
+            # MP timeline) reads `referenceType` to add a label of its own.
+            "title": f"{BUNDESRAT_TITLE_PREFIX}{kind}" if bundesrat else kind,
             "description": _activity_description(aktivitaet),
             "referenceId": aktivitaet.id,
             "referenceType": BUNDESRAT_REFERENCE if bundesrat else "dipAktivitaet",

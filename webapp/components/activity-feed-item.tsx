@@ -11,7 +11,7 @@ import { useMPHref } from "@/components/providers/period-provider"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { FeedActor, FeedGroup } from "@/lib/feed-grouping"
-import { BUNDESRAT_REFERENCE, type GroupScore, type UnscorableReason } from "@/lib/feed-scoring"
+import type { GroupScore, UnscorableReason } from "@/lib/feed-scoring"
 import { formatScore, initials } from "@/lib/format"
 import type { TranslationKey } from "@/lib/i18n"
 import { absoluteDate, relativeDay } from "@/lib/relative-time"
@@ -278,13 +278,6 @@ export function ActivityFeedItem({
             )}
 
             <span className="text-muted-foreground text-xs">{typeLabel}</span>
-            {/* Named rather than left to the title: DIP calls a Bundesrat
-                speech `Rede`, exactly what it calls a Bundestag one. */}
-            {group.referenceType === BUNDESRAT_REFERENCE && (
-              <span className="rounded-sm border border-border px-1 text-[0.7rem] text-muted-foreground">
-                {t("feed.chamber.bundesrat")}
-              </span>
-            )}
           </div>
 
           {/* Score and timestamp share the corner, score first: it is the
