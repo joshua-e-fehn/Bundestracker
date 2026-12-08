@@ -342,6 +342,11 @@ ingestionRoute("committee-referrals", internal.committeeReferrals.upsertCommitte
  */
 ingestionRoute("vote-explanations", internal.voteExplanations.upsertVoteExplanations)
 ingestionRoute("activities", internal.activities.upsertActivities)
+// The co-signer migration (ENG-368): one page per call, resumable by cursor.
+ingestionRoute("activities/backfill-signers", internal.activities.backfillSignerCounts)
+// Government offices and the Präsidium for one period, replaced as a whole
+// (ENG-367).
+ingestionRoute("government-offices", internal.governmentOffices.replaceGovernmentOffices)
 ingestionRoute("activity-events", internal.activityEvents.addActivityEvents)
 ingestionRoute("scores", internal.activityScores.upsertScore)
 

@@ -1,0 +1,171 @@
+{
+  "_comment": "Overrides for MdB-Stammdaten government/Präsidium offices (ENG-367). An MP listed here for a period gets exactly these offices; their Stammdaten rows for that period are dropped. endDate is the published date of dismissal, resignation or death (inclusive); a successor starts the same day. Update asOf and the sources whenever the cabinet changes, and re-run `bundestrack offices`.",
+  "asOf": "2026-12-08",
+  "sources": {
+    "kabinett-merz": {
+      "citation": "Kabinett Merz: bundesregierung.de/breg-de/bundesregierung/bundeskabinett (2026-12-07); BPA 'Ihre Bundesregierung', Stand 14.09.2026, S. 26-29",
+      "note": "Reshuffle of 29 July 2026 (appointments and dismissals by the Federal President that day; oath 8 Sept 2026). Corrects the 2026-04-29 Stammdaten dump, which still shows the pre-July cabinet (report-government.md §5)."
+    },
+    "bmukn-hagedorn": {
+      "citation": "BMUKN Pressemitteilung 'Bettina Hagedorn ist neue Parlamentarische Staatssekretärin beim Bundesumweltminister' (2026-04-28)",
+      "note": "Successor to Carsten Träger (died in office 2026-03-21, already closed in Stammdaten)."
+    },
+    "bmas-bas-schweitzer": {
+      "citation": "bundesregierung.de 'Alexander Schweitzer ist neuer Arbeits- und Sozialminister' (2026-10-14): dismissal of Bärbel Bas and appointment of Schweitzer on 2026-10-13",
+      "note": "Schweitzer is not an MdB and therefore not in this table."
+    },
+    "praesidium-wp19": {
+      "citation": "Plenarprotokoll 19/1 (2017-10-24, election of the Präsidium) and 19/195 (2020-11-26, election of Dagmar Ziegler); Thomas Oppermann died 2020-10-25",
+      "note": "Stammdaten carries Präsidium entries for the current period only."
+    },
+    "praesidium-wp20": {
+      "citation": "Plenarprotokoll 20/1 (2021-10-26, election of the Präsidium) and 20/6 (2021-12-09, election of Katrin Göring-Eckardt after Claudia Roth became Staatsministerin on 2021-12-08)",
+      "note": "Stammdaten carries Präsidium entries for the current period only. The AfD seat stayed vacant throughout."
+    }
+  },
+  "periods": {
+    "21": [
+      {
+        "stammdatenId": "11003545",
+        "name": "Bettina Hagedorn",
+        "offices": [
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarische Staatssekretärin", "ministry": "Bundesministerium für Umwelt, Klimaschutz, Naturschutz und nukleare Sicherheit", "startDate": "2026-04-28", "endDate": null, "source": "bmukn-hagedorn"}
+        ]
+      },
+      {
+        "stammdatenId": "11004276",
+        "name": "Thorsten Frei",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesminister für besondere Aufgaben und Chef des Bundeskanzleramtes", "ministry": "Bundeskanzleramt", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004146",
+        "name": "Patrick Schnieder",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesminister", "ministry": "Bundesministerium für Verkehr", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11002733",
+        "name": "Michael Meister",
+        "offices": [
+          {"kind": "staatsminister", "title": "Staatsminister", "ministry": "Bundeskanzleramt", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004409",
+        "name": "Tino Sorge",
+        "offices": [
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarischer Staatssekretär", "ministry": "Bundesministerium für Gesundheit", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004006",
+        "name": "Bärbel Bas",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesministerin", "ministry": "Bundesministerium für Arbeit und Soziales", "startDate": "2025-05-06", "endDate": "2026-10-13", "source": "bmas-bas-schweitzer"}
+        ]
+      },
+      {
+        "stammdatenId": "11004437",
+        "name": "Nina Warken",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesministerin", "ministry": "Bundesministerium für Gesundheit", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"},
+          {"kind": "bundesminister", "title": "Bundesministerin für besondere Aufgaben und Chefin des Bundeskanzleramtes", "ministry": "Bundeskanzleramt", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004656",
+        "name": "Philipp Amthor",
+        "offices": [
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarischer Staatssekretär", "ministry": "Bundesministerium für Digitales und Staatsmodernisierung", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"},
+          {"kind": "staatsminister", "title": "Staatsminister für Bund-Länder-Zusammenarbeit", "ministry": "Bundeskanzleramt", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11003514",
+        "name": "Gitta Connemann",
+        "offices": [
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarische Staatssekretärin", "ministry": "Bundesministerium für Wirtschaft und Energie", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"},
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarische Staatssekretärin", "ministry": "Bundesministerium für Digitales und Staatsmodernisierung", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11005205",
+        "name": "Christiane Schenderlein",
+        "offices": [
+          {"kind": "staatsminister", "title": "Staatsministerin für Sport und Ehrenamt", "ministry": "Bundeskanzleramt", "startDate": "2025-05-06", "endDate": "2026-07-29", "source": "kabinett-merz"},
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarische Staatssekretärin", "ministry": "Bundesministerium für Gesundheit", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004098",
+        "name": "Carsten Linnemann",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesminister", "ministry": "Bundesministerium für Gesundheit", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004011",
+        "name": "Steffen Bilger",
+        "offices": [
+          {"kind": "bundesminister", "title": "Bundesminister", "ministry": "Bundesministerium für Verkehr", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      },
+      {
+        "stammdatenId": "11004418",
+        "name": "Johannes Steiniger",
+        "offices": [
+          {"kind": "parlamentarischer_staatssekretaer", "title": "Parlamentarischer Staatssekretär", "ministry": "Bundesministerium für Wirtschaft und Energie", "startDate": "2026-07-29", "endDate": null, "source": "kabinett-merz"}
+        ]
+      }
+    ],
+    "20": [
+      {"stammdatenId": "11004006", "name": "Bärbel Bas", "offices": [
+        {"kind": "praesidium_praesident", "title": "Präsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11004124", "name": "Aydan Özoğuz", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11004346", "name": "Yvonne Magwas", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11003212", "name": "Claudia Roth", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2021-12-08", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11001235", "name": "Wolfgang Kubicki", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsident des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11003206", "name": "Petra Pau", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-10-26", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]},
+      {"stammdatenId": "11003132", "name": "Katrin Göring-Eckardt", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2021-12-09", "endDate": "2025-03-25", "source": "praesidium-wp20"}
+      ]}
+    ],
+    "19": [
+      {"stammdatenId": "11001938", "name": "Wolfgang Schäuble", "offices": [
+        {"kind": "praesidium_praesident", "title": "Präsident des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11003124", "name": "Hans-Peter Friedrich", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsident des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11003212", "name": "Claudia Roth", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11001235", "name": "Wolfgang Kubicki", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsident des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11003206", "name": "Petra Pau", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11003820", "name": "Thomas Oppermann", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsident des Deutschen Bundestages", "ministry": null, "startDate": "2017-10-24", "endDate": "2020-10-25", "source": "praesidium-wp19"}
+      ]},
+      {"stammdatenId": "11004191", "name": "Dagmar Ziegler", "offices": [
+        {"kind": "praesidium_vizepraesident", "title": "Vizepräsidentin des Deutschen Bundestages", "ministry": null, "startDate": "2020-11-26", "endDate": "2021-10-26", "source": "praesidium-wp19"}
+      ]}
+    ]
+  }
+}
