@@ -2840,6 +2840,24 @@ def test_force_re_ingests_an_unchanged_protocol_and_replaces_its_sitting(tmp_pat
     assert not any("revised" in note for note in stage.notes)
 
 
+def test_reingest_protocols_runs_the_roster_then_a_forced_speech_pass(tmp_path) -> None:
+    from bundestrack.pipeline.sync import reingest_protocols
+
+    dip = ProtocolDIP([protocol_meta("2026-12-02T10:26:47+01:00", xml_hash="same")])
+    state = SyncState(watermarks={f"21:{STREAM_PROTOCOLS}": "2026-12-03T00:00:00+01:00"})
+    state.record_protocol_hash("5806", "same")
+    pipeline, loader = build(dip=dip, state=state, tmp_path=tmp_path)
+    pipeline.protocols = FixtureProtocols()
+
+    report = reingest_protocols(21, pipeline=pipeline)
+
+    assert [s.name for s in report.stages] == ["roster", "speeches"]
+    assert dip.protocol_since == [None], "the whole period, not the sync window"
+    assert pipeline.protocols.fetched
+    assert loader.paths.index("mps") < loader.paths.index("speeches")
+    assert loader.posted("speeches/prune-sitting")
+
+
 # -- core vs optional (ENG-306) -------------------------------------------
 
 

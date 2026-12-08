@@ -5,6 +5,7 @@ The three entry points the CLI calls, plus the score trigger:
     init(wp)        full backfill of one period, roster first
     sync(wp)        daily incremental, filtered on `aktualisiert`
     backfill(wp)    init for a named historical period
+    reingest_protocols(wp)  every protocol again, past the hash gate
     recompute_scores(wp)
 
 `init` and `backfill` are the same function with different defaults, because
@@ -1974,6 +1975,45 @@ def repair_vote_sources(
     return report
 
 
+def reingest_protocols(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Re-parse and re-write every protocol of a period, ignoring `xml_hash`.
+
+    The route for a *parser* change. `backfill` does not do this: its window is
+    the whole period, but the hash gate still skips every sitting whose XML is
+    byte-identical to the last ingest — which, after ENG-362/364, is all of
+    them, although each now parses into more rows (Fragestunde turns) and new
+    columns (`zuProtokoll`, `segmentKind`).
+
+    Each sitting is upserted and then pruned to exactly its new parse, so the
+    renumbered `speechIndex` leaves no stale row behind. Idempotent: a rerun
+    writes the same rows. Records any provisional XML it meets (ENG-365), so
+    the daily sync takes over the wait for the final version.
+
+    Roster first, as on every route — speeches resolve speakers against it.
+    Costs one metadata walk plus one ~1.2 MB download per sitting, paced and
+    sequential (WP19: 239 sittings).
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run, full=True)
+    run.full = True
+    report = RunReport(wahlperiode, "reingest-protocols")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is None or not run.resolver.roster():
+            logger.error("No roster for WP%d — cannot re-ingest protocols", wahlperiode)
+            return report
+        _guard(report, "speeches", lambda: run.load_speeches(report, since=None, force=True))
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
 def recompute_scores(
     wahlperiode: int = CURRENT_WAHLPERIODE,
     *,
@@ -2207,6 +2247,7 @@ __all__ = [
     "backfill",
     "init",
     "recompute_scores",
+    "reingest_protocols",
     "repair_vote_sources",
     "sync",
 ]

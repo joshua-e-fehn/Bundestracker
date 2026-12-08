@@ -6,6 +6,7 @@ Four commands, matching the four times data moves:
     sync                 daily incremental fetch (what the cron runs)
     backfill --wp 20     one named electoral period, start to finish
     repair-vote-sources  re-ingest ballots re-published under a new XLSX URL
+    reingest-protocols   re-parse every protocol of a period after a parser change
     scores               recompute activity scores now, without waiting
 
 Every command is a thin shell here: argument parsing and reporting only. The
@@ -236,6 +237,34 @@ def repair_vote_sources(ctx: click.Context, electoral_period: int) -> None:
         "repair-vote-sources",
         electoral_period=electoral_period,
         run=lambda **kwargs: pipeline.repair_vote_sources(electoral_period, **kwargs),
+    )
+
+
+@cli.command("reingest-protocols")
+@click.option(
+    "--wp",
+    "electoral_period",
+    type=int,
+    default=CURRENT_ELECTORAL_PERIOD,
+    show_default=True,
+    metavar="N",
+    help="Wahlperiode whose protocols to re-parse.",
+)
+@click.pass_context
+def reingest_protocols(ctx: click.Context, electoral_period: int) -> None:
+    """Re-parse and re-write every plenary protocol of a period.
+
+    For a parser change: `backfill` skips every sitting whose XML hash is
+    unchanged, so new rows parsed out of old XML (Fragestunde turns, ENG-362)
+    and new columns (`zuProtokoll`, `segmentKind`, ENG-364) never reach
+    Convex through it. Each sitting is replaced — upserted, then pruned to the
+    new parse — so renumbered segments leave nothing stale. Idempotent.
+    """
+    _run(
+        ctx,
+        "reingest-protocols",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.reingest_protocols(electoral_period, **kwargs),
     )
 
 
