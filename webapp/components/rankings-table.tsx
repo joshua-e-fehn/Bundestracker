@@ -8,6 +8,7 @@ import { PartyBadge } from "@/components/party-badge"
 import { useLocale } from "@/components/providers/locale-provider"
 import { useMPHref } from "@/components/providers/period-provider"
 import { RankMedal } from "@/components/rank-medal"
+import { OfficeBadge } from "@/components/score-breakdown"
 import {
   Table,
   TableBody,
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/table"
 import { formatBy, initials } from "@/lib/format"
 import type { BoardColumn } from "@/lib/leaderboards"
+import type { OfficeMark } from "@/lib/scoring"
 import type { SortDirection } from "@/lib/taxonomy"
 import { cn } from "@/lib/utils"
 
@@ -51,7 +53,13 @@ export type RankingTableRow = {
    * turns anything it does not recognise, absent included, into no badge. */
   electionMethod?: string | null
   totalScore: number
+  /** Area percentiles and office badge (ENG-368); absent until finalised. */
+  areaScores?: { office: OfficeMark } | null
 } & Record<string, unknown>
+
+function officeOf(row: RankingTableRow): OfficeMark {
+  return row.areaScores?.office ?? null
+}
 
 function SortIcon({ state }: { state: SortDirection | null }) {
   if (state === "desc") return <ArrowDown className="size-3.5" aria-hidden="true" />
@@ -181,6 +189,9 @@ export function RankingsTable({
               <span className="flex items-center gap-1.5">
                 <PartyBadge fraktion={row.fraktion} />
                 <MandateBadge electionMethod={row.electionMethod} locale={locale} compact />
+                {/* Government office or Präsidium (ENG-369): measured against
+                    the same backbench reference, but doing different work. */}
+                <OfficeBadge office={officeOf(row)} locale={locale} />
               </span>
             </TableCell>
 

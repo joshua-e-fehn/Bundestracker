@@ -256,7 +256,7 @@ const de = {
     "Aktivitätswert der Wahlperiode (0–100) mit den Standardgewichten — exakte Plätze, die sich bei nah beieinanderliegenden Werten im Rahmen der Messunsicherheit unterscheiden.",
   "rankings.board.normalised": "Aktivität je Monat im Amt",
   "rankings.board.normalised.desc":
-    "Aktivitätswert geteilt durch die Zeit im Amt. Wer im Lauf der Wahlperiode nachgerückt ist, wird hier nicht mehr an Kolleginnen und Kollegen mit doppelt so langer Amtszeit gemessen.",
+    "Der Aktivitätswert misst jede Tätigkeit je Monat im Amt. Diese Liste zeigt ihn neben der Amtszeit; Mandate mit weniger als einem Monat im Amt werden nicht eingeordnet.",
   "rankings.board.speeches": "Meiste Reden",
   "rankings.board.speeches.desc":
     "Redebeiträge im Plenum. Die Wortzahl steht daneben — sie ist der Wert, den die Bewertung nutzt.",
@@ -292,7 +292,7 @@ const de = {
   "rankings.column.bills": "Gesetzentwürfe",
   "rankings.column.change": "Veränderung",
   "rankings.column.previous": "Vormonat",
-  "rankings.column.perMonth": "Wert je Monat",
+  "rankings.column.perMonth": "Aktivitätswert",
   "rankings.column.tenureDays": "Tage im Amt",
 
   "rankings.filter.fraktion": "Fraktion",
@@ -330,7 +330,7 @@ const de = {
   // time rather than parliamentary exposure. Over a whole period the two are
   // close; over one month they are not.
   "rankings.caveat.normalised":
-    "Geteilt wird durch die Kalenderzeit im Amt, nicht durch Sitzungswochen — der Sitzungskalender ist nirgends maschinenlesbar veröffentlicht. Über eine ganze Wahlperiode liegen beide nah beieinander, für einzelne Monate nicht.",
+    "Monate im Amt zählen nach Kalenderzeit, nicht nach Sitzungswochen — der Sitzungskalender ist nirgends maschinenlesbar veröffentlicht. Über eine ganze Wahlperiode liegen beide nah beieinander, für einzelne Monate nicht.",
   "rankings.normalisedUnrankable":
     "{count} Mandat(e) ohne Wertung: keine erfasste Mandatszeit oder weniger als 30 Tage im Amt. Ein zu kurzer Zeitraum ergibt keine belastbare Quote — deshalb erscheinen sie hier nicht statt mit dem Wert null.",
   "rankings.bottomWithheld":
@@ -340,6 +340,12 @@ const de = {
   // beside the board so 630 rows of 635 mandates is not read as the roster.
   "rankings.departedExcluded":
     "{count} ausgeschiedene(s) Mandat(e) nicht im Vergleich: Wer während der laufenden Wahlperiode ausgeschieden ist, hat seine Werte nur bis zum Ausscheiden gesammelt und wird nicht mit den amtierenden Abgeordneten verglichen. Profil und Werte bleiben erhalten — im Abgeordnetenverzeichnis über den Filter „Status“.",
+  "rankings.lowExposureExcluded":
+    "{count} Mandat(e) ohne Platz: weniger als sechs Monate im Amt in der Wahlperiode (bei Monatswerten: weniger als der halbe Monat). Jeder Bereich ist eine Rate je Monat im Amt — über wenige Wochen gemessen ist sie vor allem Zufall. Die Werte stehen im Profil.",
+  "rankings.uncomputedExcluded":
+    "{count} Mandat(e) ohne Platz: Für diesen Zeitraum ist noch kein Wert auf der Perzentil-Skala berechnet. Ein fehlender Wert ist keine Null — sie erscheinen weder oben noch unten.",
+  "rankings.risingNotComparable":
+    "{count} Mandat(e) ohne Vergleich: Für diesen oder den Vormonat liegt noch kein Wert auf der Perzentil-Skala vor.",
   "rankings.noPreviousMonth":
     "Für die gesamte Wahlperiode gibt es keinen Vormonat. Wählen Sie einen Monat.",
 
@@ -1890,6 +1896,7 @@ const de = {
   "about.tracks.reliability.body":
     "Für jede Fraktion wird gemessen, wie gut sich die Initiativen ihrer Mitglieder in ungeraden und geraden Kalendermonaten decken (Split-Half-Zuverlässigkeit r). Bei r unter 0,8 gilt der Bereich als „geschätzt“: Der Wert besteht dann zu r aus dem eigenen Perzentil und zum Rest aus einer Schätzung aus den anderen drei Bereichen. Es gibt keine Schwelle und keine Koalitionsliste — eine Fraktion, deren Mitglieder kaum eigene Initiativen einreichen, erhält aus ihren eigenen Daten ein niedriges r.",
   "about.tracks.reliability.column": "Zuverlässigkeit r",
+  "about.tracks.column.fraktion": "Fraktion",
   "about.tracks.reliability.none":
     "Für diese Wahlperiode wurde noch keine Zuverlässigkeit berechnet.",
   "about.tracks.reliability.reference": "Vergleichsfeld: {count} Abgeordnete.",
@@ -2661,7 +2668,7 @@ const en: Dictionary = {
     "Activity score for the electoral period (0–100) under the default weights — exact ranks, which differ within measurement noise where values are close.",
   "rankings.board.normalised": "Activity per month in office",
   "rankings.board.normalised.desc":
-    "Activity score divided by time in office. A member who took their seat part-way through the electoral period is no longer measured against colleagues with twice the exposure.",
+    "The activity score measures every activity per month in office. This board shows it beside time in office; mandates with less than a month in office are not ranked.",
   "rankings.board.speeches": "Most speeches",
   "rankings.board.speeches.desc":
     "Plenary speech segments. The word count sits alongside — that is the figure scoring uses.",
@@ -2696,7 +2703,7 @@ const en: Dictionary = {
   "rankings.column.bills": "Bills",
   "rankings.column.change": "Change",
   "rankings.column.previous": "Previous month",
-  "rankings.column.perMonth": "Score per month",
+  "rankings.column.perMonth": "Activity score",
   "rankings.column.tenureDays": "Days in office",
 
   "rankings.filter.fraktion": "Parliamentary group",
@@ -2726,13 +2733,19 @@ const en: Dictionary = {
   "rankings.caveat.rising":
     "A comparison of two calendar months. A month without a sitting week reads low without anyone having done less.",
   "rankings.caveat.normalised":
-    "The divisor is calendar time in office, not sitting weeks — the sitting calendar is published nowhere in machine-readable form. Across a whole electoral period the two are close; for a single month they are not.",
+    "Months in office are counted in calendar time, not sitting weeks — the sitting calendar is published nowhere in machine-readable form. Across a whole electoral period the two are close; for a single month they are not.",
   "rankings.normalisedUnrankable":
     "{count} mandate(s) not ranked: no recorded time in office, or less than 30 days served. Too short a span yields no dependable rate — so they are absent here rather than shown as zero.",
   "rankings.bottomWithheld":
     "{count} mandate(s) not shown in ascending order: the bottom of a board names only members with complete data matching and — for totals — a full mandate over the period. A member who joined late, left, or has no DIP person record would sit there for want of data, not of activity.",
   "rankings.departedExcluded":
     "{count} departed mandate(s) not compared: a member who left during the running electoral period only accumulated activity until they left, so they are not compared with sitting members. Their profile and figures remain — find them in the member directory with the “Status” filter.",
+  "rankings.lowExposureExcluded":
+    "{count} mandate(s) not ranked: under six months in office in the electoral period (for a month: under half the month). Every area is a rate per month in office, and over a few weeks it is mostly chance. The figures remain on the profile.",
+  "rankings.uncomputedExcluded":
+    "{count} mandate(s) not ranked: no score on the percentile scale has been computed for this period yet. A missing score is not a zero — they appear at neither end.",
+  "rankings.risingNotComparable":
+    "{count} mandate(s) not compared: this month or the previous one has no score on the percentile scale yet.",
   "rankings.noPreviousMonth":
     "The whole electoral period has no previous month. Pick a month instead.",
 
@@ -3719,6 +3732,7 @@ const en: Dictionary = {
   "about.tracks.reliability.body":
     "For each parliamentary group we measure how well its members' initiatives in odd and even calendar months agree (split-half reliability r). Below r = 0.8 the area counts as “estimated”: the value then consists of r parts the MP's own percentile and the rest an estimate from the other three areas. There is no threshold and no coalition list — a group whose members file few initiatives of their own gets a low r from its own data.",
   "about.tracks.reliability.column": "Reliability r",
+  "about.tracks.column.fraktion": "Parliamentary group",
   "about.tracks.reliability.none":
     "No reliability has been computed for this electoral period yet.",
   "about.tracks.reliability.reference": "Comparison group: {count} MPs.",

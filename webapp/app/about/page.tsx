@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import { AboutPage } from "@/components/about-page"
 import { PageHeading } from "@/components/page-heading"
+import { ScoreReliability } from "@/components/score-reliability"
 import { t } from "@/lib/i18n"
 import { resolveServerLocale } from "@/lib/i18n-server"
 import { pageMetadata } from "@/lib/page-metadata"
@@ -60,7 +61,7 @@ export default function About() {
     // call for the same reason.
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-10 sm:px-6 sm:py-14">
       <PageHeading titleKey="about.title" subtitleKey="about.subtitle" />
-      <AboutPage />
+      <AboutPage reliability={<ScoreReliability />} />
     </main>
   )
 }

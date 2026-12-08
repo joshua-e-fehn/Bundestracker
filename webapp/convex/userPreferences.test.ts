@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { withFollow, withoutFollow } from "./userPreferences"
+import schema from "./schema"
+import { newRow, withFollow, withoutFollow } from "./userPreferences"
 
 /**
  * The follow list's set semantics, and the two properties they exist for.
@@ -180,6 +181,29 @@ describe("the exported API keeps its shape", () => {
     expect({ mutations: mutations.length, requires: requires.length }).toEqual({
       mutations: mutations.length,
       requires: mutations.length,
+    })
+  })
+})
+
+describe("the first saved choice", () => {
+  // `ensureRow` inserts `newRow(...)`. Convex rejects a field the table does not
+  // declare, so a key only the query's return shape carries (`legacyWeights`)
+  // would make every user's first save and first follow throw.
+  test("inserts exactly the table's declared fields", () => {
+    const table = schema.tables.userPreferences.validator as unknown as {
+      fields: Record<string, unknown>
+    }
+    expect(Object.keys(newRow("user-1", 0)).sort()).toEqual(Object.keys(table.fields).sort())
+  })
+
+  test("starts on the defaults, following nobody", () => {
+    expect(newRow("user-1", 42)).toEqual({
+      userId: "user-1",
+      customWeights: null,
+      followedMpIds: [],
+      preferredLocale: null,
+      createdAt: 42,
+      updatedAt: 42,
     })
   })
 })
