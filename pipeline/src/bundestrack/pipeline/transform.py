@@ -1057,6 +1057,12 @@ def speech_payloads(
                 # speeches above a chancellor for saying 25 % less (§5.2).
                 "wordCount": speech.word_count,
                 "topic": clean_text(speech.topic),
+                # Both optional in Convex (rows written before ENG-362/364 lack
+                # them) and always sent from here, so a re-ingested sitting
+                # carries them on every row. Stored rather than filtered: the
+                # score decides what counts, and these let it.
+                "zuProtokoll": speech.zu_protokoll,
+                "segmentKind": str(speech.kind),
             }
         )
     return payloads

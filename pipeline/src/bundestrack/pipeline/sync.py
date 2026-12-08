@@ -5,6 +5,7 @@ The three entry points the CLI calls, plus the score trigger:
     init(wp)        full backfill of one period, roster first
     sync(wp)        daily incremental, filtered on `aktualisiert`
     backfill(wp)    init for a named historical period
+    reingest_protocols(wp)  every protocol again, past the hash gate
     recompute_scores(wp)
 
 `init` and `backfill` are the same function with different defaults, because
@@ -73,6 +74,7 @@ from bundestrack.api.votes import VoteClient
 from bundestrack.config import Settings, get_settings
 from bundestrack.models.dip import Aktivitaet, Plenarprotokoll
 from bundestrack.models.enrichment import MPProfileLink, normalise_printed_name
+from bundestrack.models.speeches import Protocol
 from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
 from bundestrack.pipeline.join import MPResolver
@@ -1024,7 +1026,7 @@ class Pipeline:
 
     # -- stage 7: speeches -------------------------------------------------
 
-    def load_speeches(self, report: RunReport, *, since: str | None) -> None:
+    def load_speeches(self, report: RunReport, *, since: str | None, force: bool = False) -> None:
         """Protocol XML → speech segments and the feed's speech events.
 
         The protocol *metadata* endpoint is the index — there is no directory
@@ -1032,6 +1034,18 @@ class Pipeline:
         `fundstelle.xml_url` plus an undocumented `xml_hash`. The hash gates
         the ~1.2 MB download: re-fetching an unchanged sitting costs bytes, and
         the WAF counts bytes as well as requests (§2.6).
+
+        `force` ignores the hash and re-ingests every protocol in the window.
+        It exists for a *parser* change rather than a source change — the
+        Fragestunde turns and annex tags of ENG-362/364 are new rows in
+        unchanged XML, which the hash gate would otherwise skip forever. See
+        `reingest_protocols`.
+
+        After the window, the protocols recorded as provisional (ENG-365) are
+        handled in two steps. First, any past `PROVISIONAL_GRACE` are marked
+        abandoned and named once in the report. Then the rest are re-read by
+        id, whether or not the window listed them. See `_recheck_provisional`
+        for why this is a bounded insurance check rather than a recovery path.
 
         ⚠ Never `/plenarprotokoll-text`: its `text` is one flat string per
         sitting, and regex-segmenting it inflates word counts by +53.6 % and
@@ -1051,64 +1065,174 @@ class Pipeline:
         events = BatchResult("feed events")
         seen: list[datetime] = []
         skipped_unchanged = 0
+        visited: set[str] = set()
 
         for protocol_meta in self.dip.iter_plenarprotokolle(self.wahlperiode, updated_since=since):
             seen.append(protocol_meta.aktualisiert)
-            url = protocol_meta.xml_url
-            if not url:
+            visited.add(protocol_meta.id)
+            if not protocol_meta.xml_url:
                 # Bundesrat rows have no XML at all, which is one of the
                 # reasons every protocol query passes `f.zuordnung=BT` (§5.1).
                 continue
-            if self._protocol_unchanged(protocol_meta):
+            if not force and self._protocol_unchanged(protocol_meta):
                 skipped_unchanged += 1
                 continue
+            self._ingest_protocol(protocol_meta, resolver, stage, result, events)
 
-            try:
-                protocol = self.protocols.fetch(url)
-            except (BundestagAPIError, ValueError) as error:
-                # One unreadable sitting does not end the run; the rest of the
-                # period is still worth having, and the next sync retries it
-                # because its hash was never recorded. ValueError also covers
-                # malformed fields (e.g. an unparseable sitzung-datum) raised
-                # while parsing an otherwise-fetched document.
-                stage.notes.append(f"{protocol_meta.dokumentnummer}: {error}")
-                continue
-
-            payloads = transform.speech_payloads(protocol, resolver, protocol_id=protocol_meta.id)
-            if not payloads:
-                continue
-            # A protocol whose hash we already hold, arriving with a different
-            # one, is a *revision* of a sitting already ingested (ENG-310) —
-            # DIP amends protocols after publication. Its segments re-upsert
-            # in place on the natural key; segments the revision dropped are
-            # pruned below, and the revision is named in the report.
-            revised = self.state.protocol_hash(protocol_meta.id) is not None
-            batch = self.loader.upsert_speeches(payloads)
-            result.merge(batch)
-            events.merge(
-                self.loader.add_activity_events(
-                    transform.speech_event_payloads(payloads, sitting_title=protocol_meta.titel)
-                )
-            )
-            pruned = self.loader.prune_sitting_speeches(
-                protocol.wahlperiode, protocol.sitzungnr, payloads
-            )
-            if revised:
-                note = (
-                    f"{protocol_meta.dokumentnummer} revised (aktualisiert "
-                    f"{protocol_meta.aktualisiert.isoformat()}): {batch.written} segments "
-                    f"re-upserted, {int(pruned.get('deleted', 0))} removed, "
-                    f"{int(pruned.get('deletedEvents', 0))} feed events removed"
-                )
-                stage.notes.append(note)
-                logger.info(note)
-            self._record_protocol_hash(protocol_meta)
+        self._abandon_expired_provisional(stage)
+        self._recheck_provisional(resolver, stage, result, events, skip=visited)
 
         stage.result = result
         stage.notes.append(str(events))
         if skipped_unchanged:
             stage.notes.append(f"{skipped_unchanged} protocols unchanged since the last sync")
+        waiting = [
+            self.state.provisional_protocols[pid].dokumentnummer
+            for pid in self.state.provisional_ids(self.wahlperiode)
+        ]
+        if waiting:
+            stage.notes.append(
+                f"{len(waiting)} provisional protocols re-checked for a final XML: "
+                + ", ".join(waiting)
+            )
         self.state.advance(self.wahlperiode, STREAM_PROTOCOLS, seen, ceiling=self.started_at)
+
+    def _ingest_protocol(
+        self,
+        protocol_meta: Plenarprotokoll,
+        resolver: MPResolver,
+        stage: StageReport,
+        result: BatchResult,
+        events: BatchResult,
+    ) -> None:
+        """Fetch, parse and write one sitting, replacing its stored speech set.
+
+        The sitting is pruned to exactly this parse after the upsert, on every
+        ingest rather than only on a known revision: a re-parse renumbers
+        `speechIndex` whenever segments are added before others — which is what
+        ingesting the Fragestunde turns does to every sitting that has them —
+        and the rows left at stale indices would otherwise keep counting.
+        """
+        url = protocol_meta.xml_url
+        if not url:
+            return
+        try:
+            protocol = self.protocols.fetch(url)
+        except (BundestagAPIError, ValueError) as error:
+            # One unreadable sitting does not end the run; the rest of the
+            # period is still worth having, and the next sync retries it
+            # because its hash was never recorded. ValueError also covers
+            # malformed fields (e.g. an unparseable sitzung-datum) raised
+            # while parsing an otherwise-fetched document.
+            stage.notes.append(f"{protocol_meta.dokumentnummer}: {error}")
+            return
+
+        payloads = transform.speech_payloads(protocol, resolver, protocol_id=protocol_meta.id)
+        if not payloads:
+            return
+        # A protocol whose hash we already hold, arriving with a different
+        # one, is a *revision* of a sitting already ingested (ENG-310) —
+        # DIP amends protocols after publication. Its segments re-upsert
+        # in place on the natural key; segments the revision dropped are
+        # pruned below, and the revision is named in the report.
+        known = self.state.protocol_hash(protocol_meta.id)
+        revised = known is not None and known != protocol_meta.xml_hash
+        batch = self.loader.upsert_speeches(payloads)
+        result.merge(batch)
+        events.merge(
+            self.loader.add_activity_events(
+                transform.speech_event_payloads(payloads, sitting_title=protocol_meta.titel)
+            )
+        )
+        pruned = self.loader.prune_sitting_speeches(
+            protocol.wahlperiode, protocol.sitzungnr, payloads
+        )
+        if revised:
+            note = (
+                f"{protocol_meta.dokumentnummer} revised (aktualisiert "
+                f"{protocol_meta.aktualisiert.isoformat()}): {batch.written} segments "
+                f"re-upserted, {int(pruned.get('deleted', 0))} removed, "
+                f"{int(pruned.get('deletedEvents', 0))} feed events removed"
+            )
+            stage.notes.append(note)
+            logger.info(note)
+        self._record_protocol_hash(protocol_meta)
+        self._record_provisional(protocol_meta, protocol, stage)
+
+    def _record_provisional(
+        self, meta: Plenarprotokoll, protocol: Protocol, stage: StageReport
+    ) -> None:
+        """Track a provisional XML until its final version is ingested (ENG-365)."""
+        if protocol.provisional:
+            self.state.record_provisional(
+                meta.id,
+                wahlperiode=self.wahlperiode,
+                dokumentnummer=meta.dokumentnummer,
+                final_expected=(
+                    protocol.final_expected.isoformat() if protocol.final_expected else None
+                ),
+                recorded_on=self.started_at.date().isoformat(),
+            )
+        elif self.state.settle_provisional(meta.id):
+            note = f"{meta.dokumentnummer}: final protocol replaced the provisional one"
+            stage.notes.append(note)
+            logger.info(note)
+
+    def _recheck_provisional(
+        self,
+        resolver: MPResolver,
+        stage: StageReport,
+        result: BatchResult,
+        events: BatchResult,
+        *,
+        skip: set[str],
+    ) -> None:
+        """Re-read each waiting provisional protocol's DIP record, re-ingesting on a new hash.
+
+        This is an insurance check, not a recovery path. The closing line
+        promises a final version by a date. As measured on 2026-12-07, that
+        version is published only as PDF and the XML is never replaced (see
+        `PROVISIONAL_GRACE`). So the annex speeches a provisional XML lacks are
+        not expected to arrive this way. The check runs only until the grace
+        period ends, in case the source ever does replace one.
+
+        One metadata request per waiting sitting, sequentially through the
+        shared pacer. The XML is only downloaded when the hash moved, which is
+        the ENG-310 gate unchanged.
+
+        `skip` is the protocols the window has already handled this run.
+        """
+        for protocol_id in self.state.provisional_ids(self.wahlperiode):
+            if protocol_id in skip:
+                continue
+            try:
+                meta = self.dip.get_plenarprotokoll(protocol_id)
+            except BundestagAPIError as error:
+                stage.notes.append(f"provisional protocol {protocol_id}: {error}")
+                continue
+            if self._protocol_unchanged(meta):
+                continue
+            self._ingest_protocol(meta, resolver, stage, result, events)
+
+    def _abandon_expired_provisional(self, stage: StageReport) -> None:
+        """Stop re-checking provisional protocols past their grace period (ENG-365).
+
+        Each one is named once, when it expires. Its annex speeches (zu
+        Protokoll gegebene Reden, §31 statements) are missing from the
+        speeches table and are not coming from the XML. DIP's `Rede (zu
+        Protokoll gegeben)` activities still record that the MP submitted
+        one, but not its text.
+        """
+        expired = self.state.abandon_expired_provisional(self.wahlperiode, self.started_at.date())
+        if not expired:
+            return
+        names = [self.state.provisional_protocols[pid].dokumentnummer for pid in expired]
+        note = (
+            f"{len(names)} provisional protocols past their promised date with no final "
+            f"XML; annex speeches stay missing, no longer re-checked: " + ", ".join(names)
+        )
+        stage.notes.append(note)
+        logger.warning(note)
 
     # -- stage 8: votes ----------------------------------------------------
 
@@ -2099,6 +2223,46 @@ def repair_vote_sources(
     return report
 
 
+def reingest_protocols(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Re-parse and re-write every protocol of a period, ignoring `xml_hash`.
+
+    The route for a *parser* change. `backfill` does not do this: its window is
+    the whole period, but the hash gate still skips every sitting whose XML is
+    byte-identical to the last ingest — which, after ENG-362/364, is all of
+    them, although each now parses into more rows (Fragestunde turns) and new
+    columns (`zuProtokoll`, `segmentKind`).
+
+    Each sitting is upserted and then pruned to exactly its new parse, so the
+    renumbered `speechIndex` leaves no stale row behind. Idempotent: a rerun
+    writes the same rows. Records any provisional XML it meets (ENG-365); one
+    whose promised date is more than `PROVISIONAL_GRACE` ago is marked
+    abandoned in the same run and named in the report.
+
+    Roster first, as on every route — speeches resolve speakers against it.
+    Costs one metadata walk plus one ~1.2 MB download per sitting, paced and
+    sequential (WP19: 239 sittings).
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run, full=True)
+    run.full = True
+    report = RunReport(wahlperiode, "reingest-protocols")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is None or not run.resolver.roster():
+            logger.error("No roster for WP%d — cannot re-ingest protocols", wahlperiode)
+            return report
+        _guard(report, "speeches", lambda: run.load_speeches(report, since=None, force=True))
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
 def recompute_scores(
     wahlperiode: int = CURRENT_WAHLPERIODE,
     *,
@@ -2336,6 +2500,7 @@ __all__ = [
     "backfill_dossier_outcomes",
     "init",
     "recompute_scores",
+    "reingest_protocols",
     "repair_vote_sources",
     "sync",
 ]
