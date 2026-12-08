@@ -1,6 +1,7 @@
 import { type ObjectType, v } from "convex/values"
 import { type ActivityBucket, bucketFor } from "../lib/scoring"
 import { internal } from "./_generated/api"
+import type { Doc } from "./_generated/dataModel"
 import {
   internalMutation,
   internalQuery,
@@ -37,19 +38,54 @@ import { activityInput } from "./schema"
 
 // --- ingestion ------------------------------------------------------------
 
-async function upsertOne(ctx: MutationCtx, input: ObjectType<typeof activityInput>, now: number) {
+type ActivityInput = ObjectType<typeof activityInput>
+
+/** Upserts one activity; also returns the row as it stood before, so a batch
+ * can tell when the write moved it out of its previous signer group. */
+async function upsertOne(ctx: MutationCtx, input: ActivityInput, now: number) {
   await requireMandate(ctx, input.mpInternalId, input.wahlperiode)
   const existing = await ctx.db
     .query("activities")
     .withIndex("by_dipAktivitaetId", (q) => q.eq("dipAktivitaetId", input.dipAktivitaetId))
     .unique()
-  return await upsertRow(ctx, "activities", existing, input, now)
+  // Copied before the write, so the caller compares against what was stored
+  // rather than against whatever the patch left on the object.
+  const previous = existing ? { ...existing } : null
+  const written = await upsertRow(ctx, "activities", existing, input, now)
+  return { ...written, previous }
+}
+
+/**
+ * Whether an amendment moved a row to a different signer group — the fields a
+ * signer count is keyed and split by. An absent `chamber` means `BT`, and an
+ * absent `documentNumber` means none, on both sides.
+ */
+export function signerGroupChanged(
+  previous: {
+    wahlperiode: number
+    documentNumber?: string | null
+    aktivitaetsart: string
+    mpInternalId: string
+    chamber?: "BT" | "BR"
+  },
+  next: ActivityInput,
+): boolean {
+  return (
+    previous.wahlperiode !== next.wahlperiode ||
+    (previous.documentNumber ?? null) !== (next.documentNumber ?? null) ||
+    previous.aktivitaetsart !== next.aktivitaetsart ||
+    previous.mpInternalId !== next.mpInternalId ||
+    (previous.chamber ?? "BT") !== (next.chamber ?? "BT")
+  )
 }
 
 export const upsertActivity = internalMutation({
   args: activityInput,
   returns: v.object({ id: v.id("activities"), created: v.boolean() }),
-  handler: async (ctx, args) => await upsertOne(ctx, args, Date.now()),
+  handler: async (ctx, args) => {
+    const { id, created } = await upsertOne(ctx, args, Date.now())
+    return { id, created }
+  },
 })
 
 /**
@@ -65,11 +101,22 @@ export const upsertActivities = internalMutation({
     assertBatchSize(args.activities.length, "activities")
     const now = Date.now()
     const result = emptyBatchResult()
+    // Groups an amendment moved a row out of: their remaining signers' counts
+    // now include a signature that left, so they are recounted with the new.
+    const previousGroups: Doc<"activities">[] = []
     for (const activity of args.activities) {
-      const { created } = await upsertOne(ctx, activity, now)
+      const { id, created, previous } = await upsertOne(ctx, activity, now)
       recordBatch(result, created)
+      if (previous && signerGroupChanged(previous, activity)) {
+        previousGroups.push(previous)
+        // A row that lost its document has no group to be recounted in, so
+        // its old count would otherwise stay on it for good.
+        if (!activity.documentNumber && previous.signerCount !== undefined) {
+          await ctx.db.patch(id, { signerCount: undefined })
+        }
+      }
     }
-    const keys = signerKeys(args.activities)
+    const keys = signerKeys([...args.activities, ...previousGroups])
     if (keys.length > 0) {
       await ctx.scheduler.runAfter(0, internal.activities.refreshSignerCounts, { keys })
     }

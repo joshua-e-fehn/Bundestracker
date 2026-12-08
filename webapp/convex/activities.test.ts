@@ -9,7 +9,9 @@ import {
   SIGNER_READ_BUDGET,
   SIGNER_WRITE_BUDGET,
   signerCountsFor,
+  signerGroupChanged,
   signerKeys,
+  upsertActivities,
 } from "./activities"
 import { recordingCtx } from "./lib/readRecorder.testing"
 import schema, { activityInput } from "./schema"
@@ -222,6 +224,87 @@ describe("refreshSignerCounts", () => {
       keys: [{ wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Frage" }],
     })
     expect(patches).toEqual([])
+  })
+})
+
+const upsertBatch = (
+  upsertActivities as unknown as {
+    _handler: (ctx: unknown, args: unknown) => Promise<{ inserted: number; updated: number }>
+  }
+)._handler
+
+/** The pipeline's payload for a stored row: the row minus what Convex owns. */
+function posted(row: Row, overrides: Record<string, unknown>) {
+  const { _id, signerCount: _count, ...fields } = row
+  return { ...fields, ...overrides }
+}
+
+describe("amending an activity's signer group", () => {
+  const mps = [
+    { _id: "mp-1", internalId: "bt-1", wahlperiode: 21 },
+    { _id: "mp-2", internalId: "bt-2", wahlperiode: 21 },
+  ]
+
+  test("recounts the previous document as well as the new one", async () => {
+    const rows = [
+      activity({ _id: "a", mpInternalId: "bt-1", signerCount: 2 }),
+      activity({ _id: "b", mpInternalId: "bt-2", signerCount: 2 }),
+    ]
+    const { ctx, scheduled } = mutationCtx({ activities: rows, mps })
+    await upsertBatch(ctx, {
+      activities: [posted(rows[1] as Row, { documentNumber: "21/200" })],
+    })
+
+    expect(scheduled).toEqual([
+      {
+        keys: [
+          { wahlperiode: 21, documentNumber: "21/200", aktivitaetsart: "Kleine Anfrage" },
+          { wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" },
+        ],
+      },
+    ])
+  })
+
+  test("clears the count on a row that lost its document", async () => {
+    const rows = [
+      activity({ _id: "a", mpInternalId: "bt-1", signerCount: 2 }),
+      activity({ _id: "b", mpInternalId: "bt-2", signerCount: 2 }),
+    ]
+    const { ctx, scheduled } = mutationCtx({ activities: rows, mps })
+    await upsertBatch(ctx, { activities: [posted(rows[1] as Row, { documentNumber: null })] })
+
+    expect(rows[1]?.signerCount).toBeUndefined()
+    expect(rows[0]?.signerCount).toBe(2)
+    expect(scheduled).toEqual([
+      { keys: [{ wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" }] },
+    ])
+  })
+
+  test("an unchanged re-upsert schedules only its own group and keeps its count", async () => {
+    const rows = [activity({ _id: "a", mpInternalId: "bt-1", signerCount: 1 })]
+    const { ctx, scheduled } = mutationCtx({ activities: rows, mps })
+    await upsertBatch(ctx, { activities: [posted(rows[0] as Row, {})] })
+
+    expect(rows[0]?.signerCount).toBe(1)
+    expect(scheduled).toEqual([
+      { keys: [{ wahlperiode: 21, documentNumber: "21/100", aktivitaetsart: "Kleine Anfrage" }] },
+    ])
+  })
+
+  test("every grouping field counts as a move; absent chamber is BT", () => {
+    const base = posted(activity({ _id: "x" }), {}) as never
+    const stored = activity({ _id: "x" }) as never
+    expect(signerGroupChanged(stored, base)).toBe(false)
+    expect(signerGroupChanged(stored, { ...(base as object), chamber: "BT" } as never)).toBe(false)
+    for (const change of [
+      { wahlperiode: 20 },
+      { documentNumber: "21/101" },
+      { aktivitaetsart: "Große Anfrage" },
+      { mpInternalId: "bt-9" },
+      { chamber: "BR" },
+    ]) {
+      expect(signerGroupChanged(stored, { ...(base as object), ...change } as never)).toBe(true)
+    }
   })
 })
 
