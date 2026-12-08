@@ -210,6 +210,10 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
   // ...and members whose score is not computed yet (`hasComputedScore`). The
   // rising board folds them into `notComparable` instead.
   const uncomputed = result !== undefined && "uncomputed" in result ? result.uncomputed : 0
+  // ...and members with a documented absence (lib/absences.ts), whose reason
+  // is on their profile rather than at the bottom of a board.
+  const documentedAbsence =
+    result !== undefined && "documentedAbsence" in result ? result.documentedAbsence : 0
   // The rising board differences only months both on the percentile scale.
   const notComparable = risingResult?.notComparable ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -378,6 +382,12 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
       {uncomputed > 0 ? (
         <p className="text-muted-foreground text-xs">
           {t("rankings.uncomputedExcluded", { count: uncomputed })}
+        </p>
+      ) : null}
+
+      {documentedAbsence > 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.documentedAbsenceExcluded", { count: documentedAbsence })}
         </p>
       ) : null}
 

@@ -1,0 +1,101 @@
+{
+  "_comment": "Documented absences from the mandate that the vote sheets do not publish (statutory maternity leave is published there and stays derived from them). Every entry names a real person's health or family situation, so every entry needs a public source, dates and a reason as the source states it, in German and English. Never infer an entry from attendance alone. `extent`: `full` = the mandate is not exercised at all, `partial` = attendance only in part. `endDate` is the last day (inclusive), null while the absence lasts. `selfReported` = the reason rests only on the member's own, unverified statement (shown as \"nach eigener Angabe\"). An entry's dates cover only what its source states: an open-ended `endDate` needs a source that says the absence continues. After editing, update asOf and run `bundestrack absences --wp N`, then rescore the period (`bundestrack scores --wp N --all-months`) so ranks and the reference drop the member.",
+  "asOf": "2026-12-08",
+  "sources": {
+    "linke-trabert-2025-08-19": {
+      "url": "https://www.die-linke.de/start/presse/detail/gerhard-trabert-kann-mandat-nicht-wahrnehmen/",
+      "publisher": "Die Linke",
+      "title": "Gerhard Trabert kann Mandat nicht wahrnehmen",
+      "date": "2025-08-19",
+      "quote": "Nachdem unser Vater Gerhard Trabert mehrere schwere Schlaganfälle erlitten hatte, war er mehrere Monate in einer Reha. [...] Gerhard wird das Bundestagsmandat leider nicht wahrnehmen können.",
+      "corroboration": [
+        "FAZ, 2025-08-19, 'Obdachlosenarzt Trabert wird Bundestagsmandat nicht wahrnehmen': https://www.faz.net/aktuell/politik/inland/obdachlosenarzt-trabert-nimmt-bundestagsmandat-nicht-wahr-110644141.html",
+        "Ärzte Zeitung, 2025-03-27, 'Gerhard Trabert kann vorerst nicht in den Bundestag einziehen': https://www.aerztezeitung.de/Politik/Gerhard-Trabert-kann-vorerst-nicht-in-den-Bundestag-einziehen-457494.html",
+        "Allgemeine Zeitung, 2026-03-02, 'Darum ist Gerhard Trabert weiter Bundestagsabgeordneter' (the mandate cannot be renounced on his behalf, § 46 BWahlG)",
+        "Prod data 2026-12-08: absent on 96 of 96 WP21 named votes, no speech."
+      ]
+    },
+    "swr-knodel-2026-01-16": {
+      "url": "https://www.swr.de/swraktuell/baden-wuerttemberg/tuebingen/der-fall-sieghard-knodel-austritt-aus-der-afd-und-bundestag-light-nach-burnout-100.html",
+      "publisher": "SWR",
+      "title": "Der Fall Sieghard Knodel: Warum der Ex-AfD-Abgeordnete monatelang nicht im Bundestag auftauchte",
+      "date": "2026-01-16",
+      "quote": "Nachdem er bei der ersten Sitzung des Bundestags im März 2025 dabei war, tauchte er monatelang nicht mehr auf. Bis Ende Oktober. [...] Jetzt sagte er: Er hatte einen Burnout. Dem Bundestag habe er ein entsprechendes Attest vorgelegt. [...] Seit November nimmt Sieghard Knodel laut Bundestagsprotokollen manchmal wieder an den Sitzungen des Bundestags teil.",
+      "corroboration": [
+        "Self-reported only: he will show the certificate to no one but the Bundestag administration (same article). Published 2026-01-16, last updated 2026-08-01 — the partial entry ends on that date because the source speaks for nothing later."
+      ]
+    },
+    "spiegel-gauland-2026-11-10": {
+      "url": "https://www.spiegel.de/politik/deutschland/afd-alexander-gauland-fehlt-wegen-krebserkrankung-im-bundestag-a-e0efe3be-a85d-4bb9-a509-07d199db4026",
+      "publisher": "DER SPIEGEL",
+      "title": "AfD-Ehrenvorsitzender Alexander Gauland fehlt wegen Krebserkrankung im Bundestag",
+      "date": "2026-11-10",
+      "quote": "Wie Gaulands Büroleiter Marco Wall dem Nachrichtenportal »Tag24« mitteilte, könne der AfD-Ehrenvorsitzende seit Anfang des vergangenen Jahres »aufgrund einer Krebserkrankung gesundheitsbedingt nur eingeschränkt an den Sitzungen des Deutschen Bundestages teilnehmen«.",
+      "corroboration": [
+        "Welt, 2026-11-09, on the same statement by his office.",
+        "Not marked selfReported: a formal statement by his Bundestag office (Büroleiter Marco Wall), to which the AfD Fraktion's First Parliamentary Secretary Bernd Baumann responded publicly in the same article; the start date is the office's own ('seit Anfang des vergangenen Jahres', i.e. early 2025), clipped to the WP21 constitution.",
+        "Prod data 2026-12-08: no named vote cast from August 2026 on."
+      ]
+    }
+  },
+  "periods": {
+    "21": [
+      {
+        "stammdatenId": "11005595",
+        "name": "Gerhard Trabert",
+        "reasonCategory": "health",
+        "extent": "full",
+        "startDate": "2025-03-25",
+        "endDate": null,
+        "selfReported": false,
+        "reason": {
+          "de": "Gesundheitliche Gründe: Nach mehreren schweren Schlaganfällen kann er das Mandat laut seiner Familie nicht wahrnehmen.",
+          "en": "Health: after several severe strokes he cannot exercise the mandate, according to his family."
+        },
+        "source": "linke-trabert-2025-08-19"
+      },
+      {
+        "stammdatenId": "11005500",
+        "name": "Sieghard Knodel",
+        "reasonCategory": "health",
+        "extent": "full",
+        "startDate": "2025-03-26",
+        "endDate": "2025-10-31",
+        "selfReported": true,
+        "reason": {
+          "de": "Gesundheitliche Gründe: Burn-out, nach eigener Angabe mit Attest gegenüber der Bundestagsverwaltung.",
+          "en": "Health: burn-out, by his own account certified to the Bundestag administration."
+        },
+        "source": "swr-knodel-2026-01-16"
+      },
+      {
+        "stammdatenId": "11005500",
+        "name": "Sieghard Knodel",
+        "reasonCategory": "health",
+        "extent": "partial",
+        "startDate": "2025-11-01",
+        "endDate": "2026-08-01",
+        "selfReported": true,
+        "reason": {
+          "de": "Gesundheitliche Gründe: nach dem Burn-out nur zeitweise wieder in den Sitzungen, nach eigener Angabe.",
+          "en": "Health: back at sittings only at times after his burn-out, by his own account."
+        },
+        "source": "swr-knodel-2026-01-16"
+      },
+      {
+        "stammdatenId": "11004724",
+        "name": "Alexander Gauland",
+        "reasonCategory": "health",
+        "extent": "partial",
+        "startDate": "2025-03-25",
+        "endDate": null,
+        "selfReported": false,
+        "reason": {
+          "de": "Gesundheitliche Gründe: Krebserkrankung; laut seinem Büro nur eingeschränkte Teilnahme an den Sitzungen.",
+          "en": "Health: cancer; according to his office he can attend sittings only in part."
+        },
+        "source": "spiegel-gauland-2026-11-10"
+      }
+    ]
+  }
+}

@@ -353,6 +353,9 @@ ingestionRoute("activities/backfill-signers", internal.activities.backfillSigner
 // Government offices and the Präsidium for one period, replaced as a whole
 // (ENG-367).
 ingestionRoute("government-offices", internal.governmentOffices.replaceGovernmentOffices)
+// Documented absences with a reason and a source, replaced per period from the
+// reviewed pipeline/…/mandate_absences.json (lib/absences.ts).
+ingestionRoute("mandate-absences", internal.mandateAbsences.replaceMandateAbsences)
 ingestionRoute("activity-events", internal.activityEvents.addActivityEvents)
 ingestionRoute("scores", internal.activityScores.upsertScore)
 

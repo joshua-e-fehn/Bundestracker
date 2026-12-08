@@ -98,6 +98,8 @@ export function TrendGraphs({
   /** Months spent entirely on statutory leave in government office (ENG-370):
    * phase 2 scores them as nothing, so their 0 needs the same naming. */
   const excused = useMemo(() => (rows ?? []).filter((row) => row.excused).length, [rows])
+  /** Months under a documented absence (lib/absences.ts): scored, not ranked. */
+  const absent = useMemo(() => (rows ?? []).filter((row) => row.absent).length, [rows])
 
   // `undefined` is Convex's "still loading"; an empty array is a real answer.
   // The skeleton keeps the chart's height so the page does not jump when the
@@ -175,6 +177,9 @@ export function TrendGraphs({
             )}
             {excused > 0 && chart.id === "activity" && (
               <CaveatNote>{t("trends.excusedNotice", { count: excused })}</CaveatNote>
+            )}
+            {absent > 0 && chart.id === "activity" && (
+              <CaveatNote>{t("trends.absentNotice", { count: absent })}</CaveatNote>
             )}
           </>
         )}

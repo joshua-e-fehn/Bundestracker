@@ -836,6 +836,22 @@ const de = {
   "score.office.praesidium": "Präsidium",
   "score.office.hint":
     "Gemessen am selben Vergleichsfeld wie alle anderen, aber nicht Teil davon. Regierungsarbeit hinterlässt kaum Einträge in diesen vier Bereichen; die Person erscheint deshalb nie unter den am wenigsten Aktiven.",
+  // A documented absence with a reason and a source (lib/absences.ts). The
+  // reason is always shown with its source — never "Mandat ruht" alone.
+  "absence.title": "Dokumentierte Abwesenheit",
+  "absence.full": "Mandat ruht",
+  "absence.partial": "Mandat nur eingeschränkt ausgeübt",
+  "absence.reason": "Grund: {reason}",
+  "absence.since": "seit {from}",
+  "absence.between": "{from} bis {to}",
+  "absence.selfReported": "nach eigener Angabe",
+  "absence.source": "Quelle: {publisher}, {date}",
+  "absence.scoreNote":
+    "Der Wert bleibt sichtbar, ist aber nicht vergleichbar: Für Zeiträume mit dieser Abwesenheit gibt es keinen Platz, die Person zählt nicht zum Vergleichsfeld und erscheint nie unter den am wenigsten Aktiven.",
+  "rankings.documentedAbsenceExcluded":
+    "{count} Mandat(e) ohne Platz wegen einer dokumentierten Abwesenheit mit veröffentlichtem Grund (etwa Krankheit). Grund und Quelle stehen im Profil.",
+  "trends.absentNotice":
+    "{count} Monate fallen in eine dokumentierte Abwesenheit (Grund und Quelle oben). Ihr Wert misst Zeit, in der das Mandat nicht oder nur eingeschränkt ausgeübt werden konnte, und hat keinen Platz.",
   "score.outOfScale": "von 100",
   "score.component.motions": "Anträge",
   "score.component.speeches": "Redebeiträge (Wörter)",
@@ -1927,6 +1943,9 @@ const de = {
   "about.tracks.reliability.none":
     "Für diese Wahlperiode wurde noch keine Zuverlässigkeit berechnet.",
   "about.tracks.reliability.reference": "Vergleichsfeld: {count} Abgeordnete.",
+  "about.tracks.absences.title": "Dokumentierte Abwesenheit",
+  "about.tracks.absences.body":
+    "Kann jemand das Mandat aus einem öffentlich belegten Grund nicht oder nur eingeschränkt ausüben — etwa nach einer schweren Erkrankung —, steht das mit Grund und Quelle im Profil und neben dem Namen in jeder Rangliste. Jeder Eintrag wird von Hand geprüft und braucht eine veröffentlichte Quelle; aus Anwesenheit allein wird nie auf einen Grund geschlossen. Der Wert bleibt sichtbar, erhält für diese Zeit aber keinen Platz, zählt nicht zum Vergleichsfeld und erscheint nie unter den am wenigsten Aktiven — wie bei einer zu kurzen Amtszeit. Gesetzlicher Mutterschutz ist davon getrennt: Er steht auf den Abstimmungslisten, und diese Abstimmungen zählen weder mit noch gegen.",
   "about.tracks.notSeen.title": "Was der Wert nicht sieht",
   "about.tracks.notSeen.body":
     "Abgeordnete berichten, dass die Hälfte bis vier Fünftel ihrer Zeit auf Wahlkreis, Fraktion und ihre Arbeitsgruppen, Gespräche mit Ministerien und Verbänden, Partei, Medien und Büroarbeit entfallen. Nichts davon hinterlässt einen öffentlichen Eintrag je Person. Ebenso wenig die Arbeit in einem Ministerium: Regierungsmitglieder werden mit einem Hinweis gezeigt und nie unter den am wenigsten Aktiven. Nah beieinanderliegende Plätze unterscheiden sich im Rahmen der Messunsicherheit.",
@@ -3090,6 +3109,20 @@ const en: Dictionary = {
   "score.office.praesidium": "Presidium",
   "score.office.hint":
     "Measured against the same comparison group as everyone else, but not part of it. Government work leaves few records in these four areas, so this person never appears among the least active.",
+  "absence.title": "Documented absence",
+  "absence.full": "Mandate not exercised",
+  "absence.partial": "Mandate exercised only in part",
+  "absence.reason": "Reason: {reason}",
+  "absence.since": "since {from}",
+  "absence.between": "{from} to {to}",
+  "absence.selfReported": "by their own account",
+  "absence.source": "Source: {publisher}, {date}",
+  "absence.scoreNote":
+    "The score stays visible but is not comparable: periods with this absence have no rank, the member is not part of the comparison group, and never appears among the least active.",
+  "rankings.documentedAbsenceExcluded":
+    "{count} mandate(s) not ranked because of a documented absence with a published reason (such as illness). The reason and its source are on the profile.",
+  "trends.absentNotice":
+    "{count} months fall within a documented absence (reason and source above). Their score measures time in which the mandate could not be exercised, or only in part, and has no rank.",
   "score.outOfScale": "of 100",
   "score.component.motions": "Motions",
   "score.component.speeches": "Speeches (words)",
@@ -3804,6 +3837,9 @@ const en: Dictionary = {
   "about.tracks.reliability.none":
     "No reliability has been computed for this electoral period yet.",
   "about.tracks.reliability.reference": "Comparison group: {count} MPs.",
+  "about.tracks.absences.title": "Documented absence",
+  "about.tracks.absences.body":
+    "When a member cannot exercise the mandate, or only in part, for a publicly documented reason — after a serious illness, for instance — the profile and every ranking row say so, with the reason and its source. Every entry is checked by hand and needs a published source; a reason is never inferred from attendance alone. The score stays visible, but for that time it has no rank, is not part of the comparison group, and never appears among the least active — the same treatment as too short a tenure. Statutory maternity leave is separate: it is printed on the vote sheets, and those ballots count neither for nor against.",
   "about.tracks.notSeen.title": "What the score cannot see",
   "about.tracks.notSeen.body":
     "MPs report that half to four fifths of their time goes to their constituency, their group and its working groups, talks with ministries and associations, party, media and office work. None of it leaves a public per-person record. Nor does work in a ministry: government members are shown with a badge and never among the least active. Ranks close together differ within measurement noise.",

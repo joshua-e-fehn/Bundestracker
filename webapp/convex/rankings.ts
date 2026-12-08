@@ -25,9 +25,16 @@ import {
 import { monthRange } from "../lib/trends"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
-import { belowExposureFloor, hasComputedScore, heldOffice, monthWindow } from "./activityScores"
+import {
+  belowExposureFloor,
+  hasComputedScore,
+  hasDocumentedAbsence,
+  heldOffice,
+  monthWindow,
+} from "./activityScores"
 import { pageLimit } from "./lib/ingest"
 import { literalUnion } from "./lib/validators"
+import { absenceIn, mandateAbsenceDoc, periodAbsences } from "./mandateAbsences"
 import { periodRoster, photoFields } from "./mps"
 import { areaScores, scoreBreakdown } from "./schema"
 // The group-line rule, imported rather than restated — see `windowDissent`.
@@ -116,6 +123,9 @@ const rankingRow = v.object({
   /** Area percentiles, office badge and exact rank (ENG-368); absent until the
    * period has been finalised. */
   areaScores: v.optional(areaScores),
+  /** A documented absence overlapping the window, with its reason and source
+   * (`mandateAbsences`), so the row can say why. Absent otherwise. */
+  absence: v.optional(mandateAbsenceDoc),
 })
 
 const rankingMetric: Validator<RankingMetric> = literalUnion(RANKING_METRICS)
@@ -210,13 +220,14 @@ async function scoredRoster(
   bottomRule: BottomRule = "full",
   exposureFloor = false,
 ): Promise<{
-  joined: Array<{ score: Doc<"activityScores">; mp: Doc<"mps"> }>
+  joined: Array<{ score: Doc<"activityScores">; mp: Doc<"mps">; absence: Absence | null }>
   withheld: number
   departed: number
   lowExposure: number
   uncomputed: number
+  documentedAbsence: number
 }> {
-  const [scores, mps] = await Promise.all([
+  const [scores, mps, absences] = await Promise.all([
     ctx.db
       .query("activityScores")
       .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
@@ -224,7 +235,9 @@ async function scoredRoster(
       )
       .collect(),
     periodRoster(ctx, wahlperiode),
+    periodAbsences(ctx, wahlperiode),
   ])
+  const window = monthWindow(month)
 
   // Read ascending, the first rows a reader sees are the bottom of the board,
   // and that end names only members with the full data basis — see
@@ -250,11 +263,25 @@ async function scoredRoster(
   let departed = 0
   let lowExposure = 0
   let uncomputed = 0
+  let absentCount = 0
   for (const score of scores) {
     const mp = mps.get(score.mpInternalId)
     if (!mp || !passes(mp, filters, nowMs)) continue
     if (!compared.has(mp.internalId)) {
       departed++
+      continue
+    }
+    // A documented absence (lib/absences.ts) has no exact rank, so a board
+    // that ranks by the activity score leaves the member out — and no
+    // ascending read names them, whatever it ranks. Read off the table as
+    // well as the finalised flag, so an entry takes effect before the next
+    // rescore. Counted on its own, so the page can say why.
+    const absence = absenceIn(absences, mp.internalId, window)
+    if (
+      (absence !== null || hasDocumentedAbsence(score)) &&
+      (exposureFloor || direction === "asc")
+    ) {
+      absentCount++
       continue
     }
     // A board that ranks by the activity score leaves out members below the
@@ -283,10 +310,20 @@ async function scoredRoster(
       withheld++
       continue
     }
-    joined.push({ score, mp })
+    joined.push({ score, mp, absence })
   }
-  return { joined, withheld, departed, lowExposure, uncomputed }
+  return { joined, withheld, departed, lowExposure, uncomputed, documentedAbsence: absentCount }
 }
+
+type Absence = NonNullable<ReturnType<typeof absenceIn>>
+
+/**
+ * Members a board leaves out because a documented absence with a stated
+ * reason overlaps the window (`mandateAbsences`, lib/absences.ts): every
+ * board that ranks by the activity score, and every ascending read. A raw
+ * count ranked descending keeps them, with the reason on the row.
+ */
+const documentedAbsenceField = v.number()
 
 /**
  * Members the filters admitted but the board leaves out because they left the
@@ -316,7 +353,7 @@ const lowExposureField = v.number()
 const uncomputedField = v.number()
 
 /** The wire shape, minus the rank — assigned after sorting. */
-function toRow(score: Doc<"activityScores">, mp: Doc<"mps">) {
+function toRow(score: Doc<"activityScores">, mp: Doc<"mps">, absence: Absence | null) {
   return {
     mpInternalId: score.mpInternalId,
     name: mp.name,
@@ -346,6 +383,7 @@ function toRow(score: Doc<"activityScores">, mp: Doc<"mps">) {
     billSponsorshipCount: score.billSponsorshipCount,
     scoreBreakdown: score.scoreBreakdown,
     ...(score.areaScores !== undefined ? { areaScores: score.areaScores } : {}),
+    ...(absence !== null ? { absence } : {}),
   }
 }
 
@@ -413,6 +451,7 @@ export const getMetricRankings = query({
     departed: departedField,
     lowExposure: lowExposureField,
     uncomputed: uncomputedField,
+    documentedAbsence: documentedAbsenceField,
   }),
   handler: async (ctx, args) => {
     // Validates `month` before anything is read: an unpadded "2026-6" is stored
@@ -420,16 +459,17 @@ export const getMetricRankings = query({
     // that looks like a month nobody worked. See `monthWindow`'s header.
     monthWindow(args.month)
 
-    const { joined, withheld, departed, lowExposure, uncomputed } = await scoredRoster(
-      ctx,
-      args.wahlperiode,
-      args.month,
-      args,
-      args.direction,
-      "full",
-      args.metric === "totalScore",
-    )
-    const rows = joined.map(({ score, mp }) => toRow(score, mp))
+    const { joined, withheld, departed, lowExposure, uncomputed, documentedAbsence } =
+      await scoredRoster(
+        ctx,
+        args.wahlperiode,
+        args.month,
+        args,
+        args.direction,
+        "full",
+        args.metric === "totalScore",
+      )
+    const rows = joined.map(({ score, mp, absence }) => toRow(score, mp, absence))
 
     const metric = args.metric
     const ordered = ranked(
@@ -443,6 +483,7 @@ export const getMetricRankings = query({
       departed,
       lowExposure,
       uncomputed,
+      documentedAbsence,
     }
   },
 })
@@ -530,19 +571,13 @@ export const getNormalisedRankings = query({
     departed: departedField,
     lowExposure: lowExposureField,
     uncomputed: uncomputedField,
+    documentedAbsence: documentedAbsenceField,
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
 
-    const { joined, withheld, departed, lowExposure, uncomputed } = await scoredRoster(
-      ctx,
-      args.wahlperiode,
-      args.month,
-      args,
-      args.direction,
-      "identity",
-      true,
-    )
+    const { joined, withheld, departed, lowExposure, uncomputed, documentedAbsence } =
+      await scoredRoster(ctx, args.wahlperiode, args.month, args, args.direction, "identity", true)
 
     // One `asOf` for every row in the query, the same rule `passes` follows for
     // age brackets: two members' denominators must not be measured against
@@ -552,7 +587,7 @@ export const getNormalisedRankings = query({
 
     const rows = []
     let unrankable = 0
-    for (const { score, mp } of joined) {
+    for (const { score, mp, absence } of joined) {
       // Since ENG-368 every area of the score is already a rate per month in
       // office, so the score *is* the per-month figure: dividing it by tenure
       // again would penalise long service. The board keeps its tenure floor
@@ -562,7 +597,7 @@ export const getNormalisedRankings = query({
         unrankable++
         continue
       }
-      rows.push({ ...toRow(score, mp), scorePerMonth: score.totalScore, tenureDays: days })
+      rows.push({ ...toRow(score, mp, absence), scorePerMonth: score.totalScore, tenureDays: days })
     }
 
     const ordered = ranked(
@@ -577,6 +612,7 @@ export const getNormalisedRankings = query({
       departed,
       lowExposure,
       uncomputed,
+      documentedAbsence,
     }
   },
 })
@@ -626,6 +662,7 @@ export const getRisingRankings = query({
     total: v.number(),
     departed: departedField,
     lowExposure: lowExposureField,
+    documentedAbsence: documentedAbsenceField,
     /** Members left out because this month or the previous one has no
      * computed percentile score (ENG-368, `hasComputedScore`) — including a
      * previous month with no row at all: no meaningful change. */
@@ -635,17 +672,18 @@ export const getRisingRankings = query({
     monthWindow(args.month)
     monthWindow(args.previousMonth)
 
-    const [{ joined: current, departed, lowExposure, uncomputed }, previous] = await Promise.all([
-      // Descending only — the board ranks the biggest rise first and has no
-      // ascending read, so nothing is withheld here.
-      scoredRoster(ctx, args.wahlperiode, args.month, args, "desc", "full", true),
-      ctx.db
-        .query("activityScores")
-        .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
-          q.eq("wahlperiode", args.wahlperiode).eq("month", args.previousMonth),
-        )
-        .collect(),
-    ])
+    const [{ joined: current, departed, lowExposure, uncomputed, documentedAbsence }, previous] =
+      await Promise.all([
+        // Descending only — the board ranks the biggest rise first and has no
+        // ascending read, so nothing is withheld here.
+        scoredRoster(ctx, args.wahlperiode, args.month, args, "desc", "full", true),
+        ctx.db
+          .query("activityScores")
+          .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
+            q.eq("wahlperiode", args.wahlperiode).eq("month", args.previousMonth),
+          )
+          .collect(),
+      ])
 
     // Only two months finalised on the percentile scale (ENG-368) can be
     // differenced. A row last finalised before it holds an absolute total, often
@@ -662,18 +700,25 @@ export const getRisingRankings = query({
     // `uncomputed`, and they are added to `notComparable` below.
     const before = new Map(previous.map((row) => [row.mpInternalId, row]))
     let notComparable = uncomputed
-    const rows = current.flatMap(({ score, mp }) => {
+    const rows = current.flatMap(({ score, mp, absence }) => {
       const prior = before.get(score.mpInternalId)
       // A previous month below the exposure floor — or excused, every day in
       // office on statutory leave — has no score to rise from: its 0 or its
       // rate over a few days would turn the return into the board's top rise.
-      if (prior === undefined || !hasComputedScore(prior) || belowExposureFloor(prior)) {
+      // So has a previous month under a documented absence: its rate was
+      // measured over the days the member could not attend.
+      if (
+        prior === undefined ||
+        !hasComputedScore(prior) ||
+        belowExposureFloor(prior) ||
+        hasDocumentedAbsence(prior)
+      ) {
         notComparable++
         return []
       }
       const previousScore = prior.totalScore
       return {
-        ...toRow(score, mp),
+        ...toRow(score, mp, absence),
         // Re-rounded to two places: subtracting two values each rounded to two
         // places can still land on 3.9999999999999996, and this number is
         // rendered directly.
@@ -691,6 +736,7 @@ export const getRisingRankings = query({
       ...paged(ordered, Math.max(0, Math.floor(args.offset ?? 0)), pageLimit(args.limit, 50)),
       departed,
       lowExposure,
+      documentedAbsence,
       notComparable,
     }
   },

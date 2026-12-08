@@ -1,4 +1,5 @@
 import { type Infer, v } from "convex/values"
+import { absenceDuring, absencesByMember } from "../lib/absences"
 import {
   daysInSpans,
   dominantOffice,
@@ -679,6 +680,12 @@ export function heldOffice(row: { areaScores?: { office: OfficeMark } }): boolea
   return row.areaScores?.office != null
 }
 
+/** Whether phase 2 found a documented absence in the row's window
+ * (`mandateAbsences`): scored, but not ranked and not in the reference. */
+export function hasDocumentedAbsence(row: { areaScores?: { absent?: boolean } }): boolean {
+  return row.areaScores?.absent === true
+}
+
 /**
  * Whether a finalised score row is below the exposure floor and so has no
  * exact rank: fewer than `MIN_REFERENCE_MONTHS` in office in the period, or
@@ -810,7 +817,7 @@ async function finaliseWindow(
 ): Promise<Infer<typeof finaliseResult>> {
   const window = monthWindow(month)
   const asOf = new Date(now).toISOString().slice(0, 10)
-  const [rows, roster, offices] = await Promise.all([
+  const [rows, roster, offices, absenceRows] = await Promise.all([
     ctx.db
       .query("activityScores")
       .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
@@ -822,7 +829,12 @@ async function finaliseWindow(
       .query("governmentOffices")
       .withIndex("by_wahlperiode", (q) => q.eq("wahlperiode", wahlperiode))
       .collect(),
+    ctx.db
+      .query("mandateAbsences")
+      .withIndex("by_wahlperiode", (q) => q.eq("wahlperiode", wahlperiode))
+      .collect(),
   ])
+  const absences = absencesByMember(absenceRows)
 
   let frozen: { reliability: Record<string, number>; slope: number } | undefined
   if (month !== null) {
@@ -860,6 +872,7 @@ async function finaliseWindow(
   const members: Array<ScoringMember & { government: GovernmentMember | null }> = []
   const unscored: Doc<"activityScores">[] = []
   const offices_ = new Map<string, OfficeMark>()
+  const absentIds = new Set<string>()
   for (const row of rows) {
     const mp = roster.get(row.mpInternalId)
     const inputs = row.areaInputs ?? null
@@ -880,6 +893,12 @@ async function finaliseWindow(
       : null
     const government =
       held && inputs.government ? { office: held, inputs: inputs.government } : null
+    // A documented absence in the window (lib/absences.ts): scored, but
+    // neither part of the reference nor ranked — the short-tenure treatment.
+    // Their zeros would otherwise lower the Fraktion mean every colleague's
+    // committee and initiatives percentile is taken against.
+    const absent = absenceDuring(absences.get(mp.internalId) ?? [], window.from, window.to) !== null
+    if (absent) absentIds.add(row.mpInternalId)
     members.push({
       government,
       id: row.mpInternalId,
@@ -892,6 +911,7 @@ async function finaliseWindow(
         (fraktionSize.get(key) ?? 0) >= MIN_FRAKTION_REFERENCE &&
         inputs.months >= minExposure &&
         office === null &&
+        !absent &&
         sitting,
       office,
       // The exact rank needs the same minimum exposure as the reference: a
@@ -899,7 +919,8 @@ async function finaliseWindow(
       // successor at rank 1. See `belowExposureFloor`. An office holder's
       // exposure is the time actually measured — statutory leave in office
       // taken off — or a month mostly on leave ranks a rate over a few days.
-      ranked: sitting && rankingExposure(inputs, government?.inputs ?? null) >= minExposure,
+      ranked:
+        sitting && !absent && rankingExposure(inputs, government?.inputs ?? null) >= minExposure,
     })
   }
 
@@ -922,6 +943,7 @@ async function finaliseWindow(
         provisional,
         ...(score.government ? { government: score.government } : {}),
         ...(score.excused ? { excused: true } : {}),
+        ...(absentIds.has(score.id) ? { absent: true } : {}),
       },
     })
   }
@@ -1218,7 +1240,15 @@ export const getRankings = query({
       // are properties of the whole period, so the whole roster is read once —
       // one indexed range, bounded by the roster (≤772 rows) like every
       // whole-period board in convex/rankings.ts.
-      const roster = await periodRoster(ctx, args.wahlperiode)
+      const [roster, absenceRows] = await Promise.all([
+        periodRoster(ctx, args.wahlperiode),
+        ctx.db
+          .query("mandateAbsences")
+          .withIndex("by_wahlperiode", (q) => q.eq("wahlperiode", args.wahlperiode))
+          .collect(),
+      ])
+      const absences = absencesByMember(absenceRows)
+      const window = monthWindow(args.month)
       const everyone = [...roster.values()]
       const eligible =
         args.requireFullDataBasis === true
@@ -1241,6 +1271,15 @@ export const getRankings = query({
         if (args.requireFullDataBasis === true && heldOffice(row)) continue
         if (compared !== null && !compared.has(mp.internalId)) continue
         if (compared !== null && belowExposureFloor(row)) continue
+        // A documented absence (lib/absences.ts) is not ranked at either end,
+        // and above all never named least active. Read off the table as well
+        // as the finalised flag, so a new entry applies before the rescore.
+        if (
+          hasDocumentedAbsence(row) ||
+          absenceDuring(absences.get(row.mpInternalId) ?? [], window.from, window.to) !== null
+        ) {
+          continue
+        }
         // A board of activity scores ranks computed scores only: an old
         // absolute total would lead it, a placeholder 0 would be named least
         // active (`hasComputedScore`). Both filtered reads are those boards.
@@ -1360,6 +1399,9 @@ export const getMonthlyScoresByMP = query({
       /** Every day in office this month was statutory leave (ENG-370): scored
        * as nothing rather than as zero, which the chart has to say. */
       excused: v.boolean(),
+      /** A documented absence overlaps the month (`mandateAbsences`): the
+       * score stands but measures time the member could not attend. */
+      absent: v.boolean(),
     }),
   ),
   handler: async (ctx, args) => {
@@ -1413,6 +1455,7 @@ export const getMonthlyScoresByMP = query({
         voteAbsent: votes.absent,
         scored: row?.areaScores !== undefined,
         excused: row?.areaScores?.excused === true,
+        absent: row?.areaScores?.absent === true,
       }
     })
   },
