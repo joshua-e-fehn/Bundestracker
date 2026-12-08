@@ -111,7 +111,7 @@ export function MandateAbsenceNote({
           >
             {sourceLine(absence, locale)}: {locale === "en" ? "“" : "„"}
             {absence.sourceTitle}
-            {"“"}
+            {locale === "en" ? "”" : "“"}
             <ExternalLink className="size-3" aria-hidden="true" />
           </a>
         </div>

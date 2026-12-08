@@ -699,6 +699,11 @@ export const getRisingRankings = query({
     // uncomputed rows never reach here: `scoredRoster` counts them in
     // `uncomputed`, and they are added to `notComparable` below.
     const before = new Map(previous.map((row) => [row.mpInternalId, row]))
+    // The previous month's absences read off the table too, as the current
+    // month's are in `scoredRoster`: an entry must apply before the rescore
+    // writes the flag.
+    const absences = await periodAbsences(ctx, args.wahlperiode)
+    const previousWindow = monthWindow(args.previousMonth)
     let notComparable = uncomputed
     const rows = current.flatMap(({ score, mp, absence }) => {
       const prior = before.get(score.mpInternalId)
@@ -711,7 +716,8 @@ export const getRisingRankings = query({
         prior === undefined ||
         !hasComputedScore(prior) ||
         belowExposureFloor(prior) ||
-        hasDocumentedAbsence(prior)
+        hasDocumentedAbsence(prior) ||
+        absenceIn(absences, score.mpInternalId, previousWindow) !== null
       ) {
         notComparable++
         return []

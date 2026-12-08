@@ -7,7 +7,9 @@ import { mandateType, RANKING_METRICS } from "../lib/taxonomy"
 import { departedOn, periodRunning, rankedMandateIds } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
+import { monthWindow } from "./activityScores"
 import { literalUnion } from "./lib/validators"
+import { absenceIn, mandateAbsenceDoc, periodAbsences } from "./mandateAbsences"
 import { photoFields } from "./mps"
 import { majorityOf } from "./votes"
 
@@ -90,6 +92,10 @@ const partyAggregate = v.object({
   }),
 })
 
+function absenceField<T>(absence: T | null): { absence?: T } {
+  return absence === null ? {} : { absence }
+}
+
 /** One MP in a party's own ranked list. A trimmed `rankingRow` — this table
  * shows a name, a portrait and a score, so the nine metric columns and the
  * breakdown would be read and discarded. */
@@ -121,6 +127,9 @@ const partyMemberRow = v.object({
    * asserts the second. Unscored members sort last regardless of direction. */
   totalScore: v.union(v.null(), v.number()),
   voteParticipationRate: v.union(v.null(), v.number()),
+  /** A documented absence in the period, with its reason and source
+   * (`mandateAbsences`): why the row has no rank. Absent otherwise. */
+  absence: v.optional(mandateAbsenceDoc),
 })
 
 // --- aggregation -----------------------------------------------------------
@@ -362,7 +371,10 @@ export const getPartyMembers = query({
     scored: v.number(),
   }),
   handler: async (ctx, args) => {
-    const { mps, running, scores } = await rosterByParty(ctx, args.wahlperiode)
+    const [{ mps, running, scores }, absences] = await Promise.all([
+      rosterByParty(ctx, args.wahlperiode),
+      periodAbsences(ctx, args.wahlperiode),
+    ])
 
     const members = mps.filter((mp) => partyFor(mp.fraktion).key === args.party)
 
@@ -389,14 +401,29 @@ export const getPartyMembers = query({
         departedOn: departedOn(mp.datesInOffice, running),
         totalScore: score?.totalScore ?? null,
         voteParticipationRate: score?.voteParticipationRate ?? null,
+        ...absenceField(absenceIn(absences, mp.internalId, monthWindow(null))),
       }
     })
 
-    // Ranked members first, descending by score; then departed members, then
-    // unscored ones, each tail alphabetical. Ranks are assigned only to the
-    // first block — see below.
+    // A documented absence in the period (`mandateAbsences`, lib/absences.ts)
+    // has no rank, here as on every board: numbered against the group, the
+    // member would sit last in it — a least-active claim the reason forbids.
+    // Read off the table as well as the finalised flag, like the boards.
+    const absent = new Set(
+      members
+        .filter(
+          (mp) =>
+            (absences.get(mp.internalId)?.length ?? 0) > 0 ||
+            scores.get(mp.internalId)?.areaScores?.absent === true,
+        )
+        .map((mp) => mp.internalId),
+    )
+
+    // Ranked members first, descending by score; then departed members and
+    // members with a documented absence, then unscored ones, each tail
+    // alphabetical. Ranks are assigned only to the first block — see below.
     const tier = (row: (typeof rows)[number]) =>
-      row.departedOn !== null ? 1 : row.totalScore === null ? 2 : 0
+      row.departedOn !== null || absent.has(row.mpInternalId) ? 1 : row.totalScore === null ? 2 : 0
     rows.sort((a, b) => {
       const byTier = tier(a) - tier(b)
       if (byTier !== 0) return byTier
@@ -410,7 +437,7 @@ export const getPartyMembers = query({
     // lib/ranking.ts, the same function convex/rankings.ts numbers its
     // leaderboards with, so a Fraktion's own list and the chamber-wide board
     // cannot disagree about what a tie means. Rank 0 is its marker for a
-    // mandate with no rank — unscored, or departed — and the table renders it
+    // mandate with no rank — unscored, departed, or documented absent — and the table renders it
     // as a dash. A departed member's score is still shown; it is only not
     // numbered against the sitting group.
     const ranks = competitionRanks(rows.map((row) => (tier(row) === 0 ? row.totalScore : null)))

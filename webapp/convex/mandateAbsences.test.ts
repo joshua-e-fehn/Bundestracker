@@ -3,6 +3,7 @@ import { absenceDuring, absenceOverlaps } from "../lib/absences"
 import { finaliseScores, getMonthlyScoresByMP, getRankings } from "./activityScores"
 import { handlerOf, recordingCtx, writableCtx } from "./lib/readRecorder.testing"
 import { getMandateAbsences, replaceMandateAbsences } from "./mandateAbsences"
+import { getPartyMembers } from "./parties"
 import { getMetricRankings, getRisingRankings } from "./rankings"
 import schema from "./schema"
 
@@ -252,6 +253,34 @@ describe("the boards", () => {
     const board = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
     expect(board.rows.map((row) => row.mpInternalId)).not.toContain("absent")
     expect(board.documentedAbsence).toBe(1)
+  })
+
+  test("rising skips a previous month the table covers before the rescore", async () => {
+    // Finalised without the entry, then the entry lands — and closes before
+    // the current month, so only the previous month falls inside it.
+    const { ctx, tables } = writableCtx(fixture(false))
+    await finalise(ctx, { wahlperiode: WP, month: null })
+    await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
+    for (const row of tables.activityScores.filter((r) => r.month === "2026-11")) {
+      tables.activityScores.push({ ...row, _id: `${row._id}-oct`, month: "2026-10" })
+    }
+    tables.mandateAbsences.push({ _id: "a1", ...trabert, endDate: "2026-10-31", createdAt: 1 })
+    const rising = handlerOf<object, Board & { notComparable: number }>(getRisingRankings)
+    const board = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
+    expect(board.rows.map((row) => row.mpInternalId)).not.toContain("absent")
+  })
+
+  test("a Fraktion's own list does not number them, and says why", async () => {
+    const { ctx } = await finalised()
+    const members = handlerOf<
+      object,
+      { rows: Array<{ mpInternalId: string; rank: number; absence?: { reasonDe: string } }> }
+    >(getPartyMembers)
+    const result = await members(ctx, { wahlperiode: WP, party: "linke" })
+    const row = result.rows.find((r) => r.mpInternalId === "absent")
+    expect(row?.rank).toBe(0)
+    expect(row?.absence?.reasonDe).toBe("Gesundheitliche Gründe")
+    expect(result.rows.filter((r) => r.rank > 0)).toHaveLength(12)
   })
 
   test("the trend chart marks the months", async () => {
