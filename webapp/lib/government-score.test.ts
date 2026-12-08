@@ -333,6 +333,30 @@ describe("statutory leave", () => {
     expect(scores.filter((s) => s.rank !== null)).toHaveLength(11)
   })
 
+  test("an empty reference ranks nobody — no exact rank for a placeholder zero", () => {
+    // No backbench reference in the window: no backbencher has a percentile.
+    // Before the fix the final ranking numbered their zeros 1…10 anyway.
+    const nobodyInReference = peers().map((m) => ({ ...m, inReference: false }))
+    const { scores, parameters } = finaliseMemberScores(
+      [
+        ...nobodyInReference,
+        govMember("minister", govInputs({ officeMonths: 1 }), "bundesminister"),
+      ],
+      { minExposure: 0.5 },
+    )
+    expect(parameters.referenceSize).toBe(0)
+    const backbench = scores.filter((s) => s.id.startsWith("bb-"))
+    expect(backbench).toHaveLength(10)
+    for (const score of backbench) {
+      expect(score.areas).toEqual([])
+      expect(score.rank).toBeNull()
+    }
+    // Whoever is ranked has a computed score behind the rank.
+    for (const score of scores) {
+      if (score.rank !== null) expect(score.areas.length).toBeGreaterThan(0)
+    }
+  })
+
   test("leave covering the office part of a window scores the backbench stretch only", () => {
     const backbench = { ...bench(0.4, 9, 10), speakWords: 4000, rapporteurships: 1 }
     const { scores } = finaliseMemberScores(

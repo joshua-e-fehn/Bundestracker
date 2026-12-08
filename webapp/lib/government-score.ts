@@ -688,13 +688,13 @@ export function finaliseMemberScores(
     })
   }
 
-  // A member excused for the whole window has no score to rank, whatever the
-  // caller's floor says.
-  const excused = new Set(scores.filter((s) => s.excused).map((s) => s.id))
-  rankByTotal(
-    scores,
-    new Set(members.filter((m) => m.ranked && !excused.has(m.id)).map((m) => m.id)),
-  )
+  // Only a computed score is ranked, whatever the caller's floor says. A
+  // member excused for the whole window has none, and nor does anyone in a
+  // window with an empty reference: `finaliseAreaScores` returns empty areas
+  // and null ranks there, and ranking those placeholder zeros would hand out
+  // exact ranks the data does not support.
+  const scored = new Set(scores.filter((s) => s.areas.length > 0).map((s) => s.id))
+  rankByTotal(scores, new Set(members.filter((m) => m.ranked && scored.has(m.id)).map((m) => m.id)))
   return { scores, parameters: base.parameters }
 }
 
