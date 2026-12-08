@@ -455,3 +455,80 @@ def test_a_deployment_without_the_routes_costs_the_read_model_not_the_run() -> N
     assert len(refused) == 1, "the first refusal stops the rest of the run's attempts"
     notes = [n for s in report.stages for n in s.notes if "documented-outcomes" in n]
     assert notes and "404" in notes[0]
+    # …but the run does not read as clean: the host stages moved their
+    # watermarks past the rows that were never written.
+    (gap,) = [s for s in report.stages if s.name == "documented-outcomes"]
+    assert gap.error and "backfill-dossier-outcomes --wp 21" in gap.error
+    assert report.outcome == "degraded"
+    assert pipeline.state.dossier_backfill_owed_since(WP) is not None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "400 from https://example.convex.site/api/pipeline/dossier-roles: bad field",
+        "POST https://example.convex.site/api/pipeline/dossier-roles failed after 6 attempts",
+    ],
+)
+def test_any_refused_write_leaves_a_gap_that_outlives_the_run(error) -> None:
+    """Not only a missing route: a 400 or exhausted retries is a gap too.
+
+    The activity, referral and motion stages advance their watermarks anyway,
+    so the next sync will not re-read the window. The gap has to be persisted
+    and keep every later run degraded until the backfill closes it.
+    """
+    from bundestrack.pipeline.load import ConvexError
+    from bundestrack.pipeline.sync import backfill_dossier_outcomes, sync
+    from tests.test_pipeline_sync import build
+
+    dip = DossierDIP()
+    pipeline, loader = build(dip=dip)
+    original = loader.post
+
+    def post(path: str, payload: dict) -> dict:
+        if path.startswith("dossier"):
+            raise ConvexError(error)
+        return original(path, payload)
+
+    loader.post = post  # type: ignore[method-assign]
+    first = sync(WP, pipeline=pipeline)
+    assert first.outcome == "degraded"
+    for name in ("activities", "committee-referrals", "motions"):
+        (stage,) = [s for s in first.stages if s.name == name]
+        assert stage.ok, f"{name}: {stage.error}"
+
+    # The deployment recovers, but the next sync alone cannot refill the
+    # window it skipped — so it still reports the gap.
+    state = pipeline.state
+    loader.post = original  # type: ignore[method-assign]
+    again, _ = build(dip=DossierDIP(), state=state)
+    assert sync(WP, pipeline=again).outcome == "degraded"
+
+    # A complete backfill closes it.
+    refill, _ = build(dip=DossierDIP(), state=state)
+    assert backfill_dossier_outcomes(WP, pipeline=refill).ok
+    assert state.dossier_backfill_owed_since(WP) is None
+    after, _ = build(dip=DossierDIP(), state=state)
+    report = sync(WP, pipeline=after)
+    assert "documented-outcomes" not in [s.name for s in report.stages]
+
+
+def test_a_failed_roles_walk_costs_only_the_roles() -> None:
+    from bundestrack.pipeline.state import SyncState
+    from bundestrack.pipeline.sync import backfill_dossier_outcomes
+    from tests.test_pipeline_sync import build
+
+    class BrokenActivities(DossierDIP):
+        def iter_aktivitaeten(self, wahlperiode=None, *, updated_since=None, **extra):
+            raise RuntimeError("DIP 503 on /aktivitaet")
+
+    state = SyncState()
+    state.owe_dossier_backfill(WP, "2026-12-01T00:00:00+00:00")
+    pipeline, loader = build(dip=BrokenActivities(), state=state)
+    report = backfill_dossier_outcomes(WP, pipeline=pipeline)
+
+    stages = {s.name: s for s in report.stages}
+    assert stages["dossier-roles"].error and "503" in stages["dossier-roles"].error
+    assert stages["dossiers"].ok and stages["dossier-events"].ok
+    assert loader.posted("dossiers") and loader.posted("dossier-events")
+    assert state.dossier_backfill_owed_since(WP) is not None, "a partial refill settles nothing"
