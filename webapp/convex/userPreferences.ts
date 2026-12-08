@@ -33,14 +33,30 @@ const preferencesDoc = v.object({
   preferredLocale,
 })
 
-/** What an anonymous visitor gets, and what a signed-in user starts with.
- * `customWeights: null` means "use the defaults" — distinct from a saved set
- * that happens to equal them, which must survive a change to those defaults. */
-const DEFAULTS = {
+/** What a signed-in user's row starts with — exactly the stored columns of
+ * `userPreferences`, because `ensureRow` spreads it into an insert and Convex
+ * rejects a field the table does not declare. `customWeights: null` means "use
+ * the defaults" — distinct from a saved set that happens to equal them, which
+ * must survive a change to those defaults. */
+const STORED_DEFAULTS = {
   customWeights: null,
-  legacyWeights: false,
   followedMpIds: [] as string[],
   preferredLocale: null,
+}
+
+/** What an anonymous visitor gets: the stored defaults plus the fields only
+ * the query's return shape carries (`legacyWeights` is computed, not stored). */
+const DEFAULTS = { ...STORED_DEFAULTS, legacyWeights: false }
+
+/**
+ * The document a user's first saved choice inserts. Pulled out of `ensureRow`
+ * so convex/userPreferences.test.ts can hold its keys against the table
+ * validator: `bun test` has no Convex runtime, and TypeScript's excess-property
+ * check does not see through a spread — a computed field leaking in here
+ * typechecks and then fails every first save at insert.
+ */
+export function newRow(userId: string, now: number) {
+  return { userId, ...STORED_DEFAULTS, createdAt: now, updatedAt: now }
 }
 
 /**
@@ -93,12 +109,7 @@ async function ensureRow(ctx: MutationCtx, userId: string): Promise<Doc<"userPre
   const existing = await ownRow(ctx, userId)
   if (existing) return existing
   const now = Date.now()
-  const id = await ctx.db.insert("userPreferences", {
-    userId,
-    ...DEFAULTS,
-    createdAt: now,
-    updatedAt: now,
-  })
+  const id = await ctx.db.insert("userPreferences", newRow(userId, now))
   // Non-null: just inserted. Re-read rather than synthesised so the caller
   // holds the real document, timestamps included.
   return (await ctx.db.get(id))!
