@@ -13,21 +13,38 @@ two operational findings live:
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
-from datetime import datetime
+import json
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 
 from bundestrack.api.base import BundestagAPIError
+from bundestrack.api.dip import DIPClient
 from bundestrack.api.stammdaten import StammdatenClient
 from bundestrack.config import Settings
-from bundestrack.models.dip import Aktivitaet, Vorgangsposition
+from bundestrack.models.dip import Aktivitaet, Person, Vorgangsposition
 from bundestrack.models.enrichment import MPContact, MPPortrait, MPProfileLink, SocialProfile
-from bundestrack.models.stammdaten import parse_german_date
+from bundestrack.models.stammdaten import (
+    MP,
+    CommitteeMembership,
+    Mandate,
+    MPName,
+    StammdatenDump,
+    parse_german_date,
+)
 from bundestrack.models.votes import VoteSheetLink
 from bundestrack.pipeline import sync as sync_module
-from bundestrack.pipeline.join import QuarantinedName
+from bundestrack.pipeline import transform
+from bundestrack.pipeline.government_offices import (
+    load_overrides,
+    merge_offices,
+    stammdaten_age_days,
+    validate_overrides,
+)
+from bundestrack.pipeline.join import MPResolver, QuarantinedName
 from bundestrack.pipeline.load import ConvexLoader
 from bundestrack.pipeline.state import (
     OVERLAP,
@@ -42,11 +59,17 @@ from bundestrack.pipeline.state import (
 )
 from bundestrack.pipeline.sync import (
     OPTIONAL_STAGES,
+    STAMMDATEN_MAX_AGE_DAYS,
+    STREAM_BUNDESRAT,
+    ZUORDNUNG_BR,
     Pipeline,
     RunReport,
     backfill,
+    backfill_signer_counts,
     months_in,
     recompute_scores,
+    refresh_government_offices,
+    resync_activities,
     sync,
 )
 from tests.conftest import fixture_bytes, fixture_json
@@ -77,9 +100,14 @@ class StubDIP(StubClient):
         *,
         aktivitaeten: list[Aktivitaet] | None = None,
         positionen: list[Vorgangsposition] | None = None,
+        bundesrat: list[Aktivitaet] | None = None,
     ) -> None:
         self.aktivitaeten = aktivitaeten or []
         self.positionen = positionen or []
+        #: `f.zuordnung=BR` records, kept apart so the Bundestag stream's
+        #: `since` assertions are untouched by the Bundesrat stage.
+        self.bundesrat = bundesrat or []
+        self.bundesrat_since: list[str | None] = []
         self.since: list[str | None] = []
         #: The `updated_since` the referral stage asked for, kept apart from
         #: `since` so the per-stream watermark can be asserted on its own.
@@ -89,6 +117,9 @@ class StubDIP(StubClient):
         return iter(())
 
     def iter_aktivitaeten(self, wahlperiode=None, *, updated_since=None, **extra):
+        if extra.get("f.zuordnung") == "BR":
+            self.bundesrat_since.append(updated_since)
+            return iter(self.bundesrat)
         self.since.append(updated_since)
         return iter(self.aktivitaeten)
 
@@ -296,6 +327,8 @@ def test_one_stage_failing_does_not_end_the_run(tmp_path) -> None:
 
     class ExplodingDIP(StubDIP):
         def iter_aktivitaeten(self, *args, **kwargs):
+            if kwargs.get("f.zuordnung") == "BR":
+                return iter(())
             raise RuntimeError("the WAF is blocking us")
 
     pipeline, _loader = build(dip=ExplodingDIP(), tmp_path=tmp_path)
@@ -940,6 +973,9 @@ class LinkedDIP(StubDIP):
         )
 
     def iter_aktivitaeten(self, wahlperiode=None, *, updated_since=None, **extra):
+        if extra.get("f.zuordnung") == "BR":
+            self.bundesrat_since.append(updated_since)
+            return iter(self.bundesrat)
         self.since.append(updated_since)
         start = datetime.fromisoformat(updated_since) if updated_since else None
         return iter([a for a in self.aktivitaeten if start is None or a.aktualisiert >= start])
@@ -3340,3 +3376,445 @@ def test_a_new_stammdaten_dump_owes_a_rewalk(tmp_path) -> None:
     first_run, _ = build(state=SyncState(), tmp_path=tmp_path)
     first_run.load_roster(RunReport(21, "sync"))
     assert not first_run.state.vote_rewalk_owed(21), "a fresh host walks everything anyway"
+
+
+# --- ENG-366 Bundesrat, ENG-367 offices, ENG-368 document numbers ---------
+
+BILGER_DIP = "1013"
+
+#: A WP21 Bundesrat speech as DIP serves it under `f.zuordnung=BR`.
+BUNDESRAT_RECORD = {
+    "id": "1817001",
+    "aktivitaetsart": "Rede",
+    "typ": "Aktivität",
+    "person_id": BILGER_DIP,
+    "vorgangsbezug_anzahl": 1,
+    "dokumentart": "Plenarprotokoll",
+    "wahlperiode": 21,
+    "aktualisiert": "2026-11-30T11:37:21+01:00",
+    "vorgangsbezug": [
+        {
+            "vorgangsposition": "BR-Plenum",
+            "vorgangstyp": "Gesetzgebung",
+            "titel": "Gesetz zur Modernisierung des Verkehrswegeplans",
+            "id": "342100",
+        }
+    ],
+    "fundstelle": {
+        "seite": "537",
+        "pdf_url": "https://dserver.bundestag.de/brp/1070.pdf#P.537",
+        "id": "5829",
+        "dokumentnummer": "1070",
+        "datum": "2026-11-20",
+        "dokumentart": "Plenarprotokoll",
+        "herausgeber": "BR",
+        "urheber": [],
+    },
+    "titel": "Steffen Bilger, Bundesmin., Bundesministerium für Verkehr",
+    "datum": "2026-11-20",
+}
+
+
+def bundesrat_record(**overrides) -> Aktivitaet:
+    return Aktivitaet.model_validate({**copy.deepcopy(BUNDESRAT_RECORD), **overrides})
+
+
+@pytest.fixture(scope="module")
+def dump() -> StammdatenDump:
+    return StammdatenClient.parse_zip(fixture_bytes("stammdaten", "MdB-Stammdaten-excerpt.zip"))
+
+
+@pytest.fixture
+def linked(dump) -> MPResolver:
+    resolver = MPResolver(dump, 21)
+    resolver.link_dip_persons(
+        [
+            Person.model_validate(
+                {
+                    "id": BILGER_DIP,
+                    "vorname": "Steffen",
+                    "nachname": "Bilger",
+                    "typ": "Person",
+                    "titel": "Steffen Bilger, MdB",
+                    "aktualisiert": "2026-07-24T12:03:00+02:00",
+                    "wahlperiode": [21],
+                }
+            )
+        ]
+    )
+    return resolver
+
+
+# --- document number (ENG-368) -------------------------------------------
+
+
+def test_a_drucksache_activity_carries_its_document_number(linked) -> None:
+    record = Aktivitaet.model_validate(fixture_json("dip", "aktivitaet_page.json")["documents"][0])
+    record.person_id = BILGER_DIP
+    (payload,) = transform.activity_payloads([record], linked)
+
+    assert payload["documentNumber"] == "21/7327"
+    assert payload["chamber"] == "BT"
+    # Convex derives it across batches; the pipeline never posts it.
+    assert "signerCount" not in payload
+
+
+def test_a_speech_has_no_document_number(linked) -> None:
+    """Every speaker in a sitting shares its protocol number — that is not a
+    co-signed document, and a 1/N over it would share the sitting out."""
+    (payload,) = transform.activity_payloads([bundesrat_record()], linked)
+    assert payload["documentNumber"] is None
+
+
+# --- Bundesrat (ENG-366) --------------------------------------------------
+
+
+def test_a_bundesrat_record_is_stored_flagged_as_bundesrat(linked) -> None:
+    (payload,) = transform.activity_payloads(
+        [bundesrat_record()], linked, chamber=transform.CHAMBER_BR
+    )
+    assert payload["chamber"] == "BR"
+    assert payload["aktivitaetsart"] == "Rede"
+
+
+def test_a_bundesrat_speech_never_reaches_the_feed_as_a_bundestag_speech(linked) -> None:
+    (event,) = transform.activity_event_payloads(
+        [bundesrat_record()], linked, chamber=transform.CHAMBER_BR
+    )
+    assert event["eventType"] == "activity"
+    assert event["referenceType"] == transform.BUNDESRAT_REFERENCE
+
+
+def test_a_bundesrat_record_by_a_land_minister_is_not_stored(linked) -> None:
+    # 839 of the 926 WP21 Bundesrat records are by Länder members.
+    record = bundesrat_record(person_id="7501")
+    assert list(transform.activity_payloads([record], linked, chamber="BR")) == []
+
+
+def test_the_dip_client_asks_for_the_bundesrat_explicitly() -> None:
+    client = DIPClient("key")
+    params = client._with_defaults("aktivitaet", {"f.zuordnung": ZUORDNUNG_BR})
+    assert params["f.zuordnung"] == "BR"
+    # …and everything else still defaults to the Bundestag.
+    assert client._with_defaults("aktivitaet", {})["f.zuordnung"] == "BT"
+    client.close()
+
+
+def test_the_bundesrat_stage_posts_flagged_rows_under_its_own_watermark(tmp_path) -> None:
+    dip = LinkedDIP(bundesrat=[bundesrat_record(), bundesrat_record(id="2", person_id="7501")])
+    pipeline, loader = build(dip=dip, tmp_path=tmp_path)
+
+    report = sync(21, pipeline=pipeline)
+
+    stage = next(s for s in report.stages if s.name == "bundesrat-activities")
+    assert stage.ok, stage.error
+    bundesrat_rows = [
+        row
+        for payload in loader.posted("activities")
+        for row in payload["activities"]
+        if row["chamber"] == "BR"
+    ]
+    assert [row["dipAktivitaetId"] for row in bundesrat_rows] == ["1817001"]
+    # Its own mark, at the newest Bundesrat record seen — and the Bundestag
+    # stream, which saw nothing, has none.
+    assert pipeline.state.watermark(21, STREAM_BUNDESRAT) == "2026-11-30T11:37:21+01:00"
+    assert pipeline.state.watermark(21, STREAM_ACTIVITIES) is None
+
+
+def test_a_bundesrat_outage_degrades_the_run_rather_than_failing_it(tmp_path) -> None:
+    class BlockedBR(StubDIP):
+        def iter_aktivitaeten(self, *args, **kwargs):
+            if kwargs.get("f.zuordnung") == "BR":
+                raise RuntimeError("the WAF is blocking us")
+            return super().iter_aktivitaeten(*args, **kwargs)
+
+    pipeline, _ = build(dip=BlockedBR(), tmp_path=tmp_path)
+    report = sync(21, pipeline=pipeline)
+
+    assert "bundesrat-activities" in OPTIONAL_STAGES
+    assert report.core_ok
+
+
+def test_resync_reads_both_activity_streams_whole(tmp_path) -> None:
+    state = SyncState(watermarks={f"21:{STREAM_ACTIVITIES}": "2026-12-01T00:00:00+00:00"})
+    dip = LinkedDIP(bundesrat=[bundesrat_record()])
+    pipeline, loader = build(dip=dip, state=state, tmp_path=tmp_path)
+
+    report = resync_activities(21, pipeline=pipeline)
+
+    assert [s.name for s in report.stages] == [
+        "roster",
+        "dip-persons",
+        "activities",
+        "bundesrat-activities",
+    ]
+    # Full window despite the stored mark: `since=None` on both streams.
+    assert dip.since == [None]
+    assert dip.bundesrat_since == [None]
+    # …and nothing beyond the activity streams was written.
+    assert "motions" not in loader.paths
+    assert "vote-records" not in loader.paths
+
+
+# --- government offices (ENG-367) ----------------------------------------
+
+
+class _StubOffices:
+    def __init__(self, dump: StammdatenDump) -> None:
+        self.dump = dump
+
+    def fetch(self) -> StammdatenDump:
+        return self.dump
+
+    def close(self) -> None:
+        pass
+
+
+def _office_dump() -> StammdatenDump:
+    """Two WP21 MPs: one the override file does not name, one it does."""
+
+    def institution(kind, name, role, start, end=None) -> CommitteeMembership:
+        return CommitteeMembership(
+            kind=kind,
+            name=name,
+            role=role,
+            start_date=start,
+            end_date=end,
+            role_start_date=start,
+            role_end_date=end,
+        )
+
+    pistorius = MP(
+        id="11005543",
+        names=[MPName(nachname="Pistorius", vorname="Boris")],
+        mandates=[
+            Mandate(
+                wahlperiode=21,
+                start_date=date(2025, 3, 25),
+                institutions=[
+                    institution(
+                        "Ministerium",
+                        "Bundesministerium der Verteidigung",
+                        "Bundesminister",
+                        date(2025, 5, 6),
+                    ),
+                    institution(
+                        "Deutscher Bundestag",
+                        "Präsidium",
+                        "Alterspräsident",
+                        date(2025, 3, 25),
+                        date(2025, 3, 25),
+                    ),
+                    institution(
+                        "Ausschuss", "Haushaltsausschuss", "Vorsitzender", date(2025, 5, 6)
+                    ),
+                ],
+            )
+        ],
+    )
+    kloeckner = MP(
+        id="11003566",
+        names=[MPName(nachname="Klöckner", vorname="Julia")],
+        mandates=[
+            Mandate(
+                wahlperiode=21,
+                start_date=date(2025, 3, 25),
+                institutions=[
+                    institution(
+                        "Deutscher Bundestag",
+                        "Präsidium",
+                        "Präsidentin des Deutschen Bundestages",
+                        date(2025, 3, 25),
+                    )
+                ],
+            )
+        ],
+    )
+    # Named by the override file: the dump still has the pre-July portfolio.
+    warken = MP(
+        id="11004437",
+        names=[MPName(nachname="Warken", vorname="Nina")],
+        mandates=[
+            Mandate(
+                wahlperiode=21,
+                start_date=date(2025, 3, 25),
+                institutions=[
+                    institution(
+                        "Ministerium",
+                        "Bundesministerium für Gesundheit",
+                        "Bundesministerin",
+                        date(2025, 5, 6),
+                    )
+                ],
+            )
+        ],
+    )
+    return StammdatenDump(version="1777449783", mps=[pistorius, kloeckner, warken])
+
+
+def test_stammdaten_offices_come_through_with_their_kind_and_dates() -> None:
+    resolver = MPResolver(_office_dump(), 21)
+    offices, merge = merge_offices(
+        resolver, 21, version="1777449783", overrides={"sources": {}, "periods": {}}
+    )
+    by_mp = {(o["mpInternalId"], o["kind"]): o for o in offices}
+
+    minister = by_mp[("bt-11005543", "bundesminister")]
+    assert minister["ministry"] == "Bundesministerium der Verteidigung"
+    assert minister["startDate"] == "2025-05-06"
+    assert minister["endDate"] is None
+    assert minister["source"] == "stammdaten:1777449783"
+    assert by_mp[("bt-11003566", "praesidium_praesident")]["ministry"] is None
+    # Neither the Alterspräsident nor a committee chair is an office here.
+    assert {o["kind"] for o in offices if o["mpInternalId"] == "bt-11005543"} == {"bundesminister"}
+    assert merge.from_stammdaten == 3
+
+
+def test_the_override_file_replaces_a_persons_stale_stammdaten_rows() -> None:
+    """Warken, 29 July 2026: BMG → Chefin des Bundeskanzleramtes. The dump
+    still says BMG, open-ended; the override is the complete truth for her."""
+    resolver = MPResolver(_office_dump(), 21)
+    offices, merge = merge_offices(resolver, 21, version="1777449783", overrides=load_overrides())
+
+    warken = sorted(
+        (o for o in offices if o["mpInternalId"] == "bt-11004437"), key=lambda o: o["startDate"]
+    )
+    assert [(o["ministry"], o["startDate"], o["endDate"]) for o in warken] == [
+        ("Bundesministerium für Gesundheit", "2025-05-06", "2026-07-29"),
+        ("Bundeskanzleramt", "2026-07-29", None),
+    ]
+    assert all(o["source"].startswith("override:2026-12-08:") for o in warken)
+    assert merge.overridden_mps == 1
+    # Override entries for MPs outside this (fixture) roster are reported, not posted.
+    assert merge.skipped_not_on_roster
+
+
+def test_the_checked_in_override_file_is_valid_and_covers_the_reshuffles() -> None:
+    data = load_overrides()
+    wp21 = {person["name"]: person for person in data["periods"]["21"]}
+    # report-government.md §5: the 13 still-sitting MPs among the 14
+    # discrepancies (Träger's end is already in the dump).
+    assert set(wp21) == {
+        "Bettina Hagedorn",
+        "Thorsten Frei",
+        "Patrick Schnieder",
+        "Michael Meister",
+        "Tino Sorge",
+        "Bärbel Bas",
+        "Nina Warken",
+        "Philipp Amthor",
+        "Gitta Connemann",
+        "Christiane Schenderlein",
+        "Carsten Linnemann",
+        "Steffen Bilger",
+        "Johannes Steiniger",
+    }
+    # WP19/WP20: the Präsidium, which Stammdaten does not carry for them.
+    assert {o["kind"] for p in data["periods"]["20"] for o in p["offices"]} == {
+        "praesidium_praesident",
+        "praesidium_vizepraesident",
+    }
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        ({"kind": "minister"}, "unknown office kind"),
+        ({"endDate": "2020-01-01"}, "before startDate"),
+        ({"source": "nowhere"}, "not declared"),
+        ({"title": ""}, "without a title"),
+    ],
+)
+def test_a_malformed_override_is_refused(broken: dict, message: str) -> None:
+    office = {
+        "kind": "bundesminister",
+        "title": "Bundesminister",
+        "ministry": "X",
+        "startDate": "2025-05-06",
+        "endDate": None,
+        "source": "s",
+        **broken,
+    }
+    data = {
+        "sources": {"s": {"citation": "c"}},
+        "periods": {"21": [{"stammdatenId": "1", "offices": [office]}]},
+    }
+    with pytest.raises(ValueError, match=message):
+        validate_overrides(data)
+
+
+def test_the_offices_command_posts_one_whole_period(tmp_path) -> None:
+    pipeline, loader = build(tmp_path=tmp_path)
+    pipeline.stammdaten = type(
+        "S", (), {"fetch": lambda self: _office_dump(), "close": lambda self: None}
+    )()
+
+    report = refresh_government_offices(21, pipeline=pipeline)
+
+    assert report.ok, report.summary()
+    (payload,) = loader.posted("government-offices")
+    assert payload["wahlperiode"] == 21
+    assert {o["mpInternalId"] for o in payload["offices"]} >= {"bt-11005543", "bt-11004437"}
+
+
+def test_an_empty_office_list_is_not_posted(tmp_path) -> None:
+    pipeline, loader = build(tmp_path=tmp_path)
+    pipeline.stammdaten = _StubOffices(StammdatenDump(version="1777449783", mps=[]))
+    refresh_government_offices(22, pipeline=pipeline)
+    assert loader.posted("government-offices") == []
+
+
+def test_the_signer_backfill_pages_until_done() -> None:
+    class Pages(ConvexLoader):
+        def __init__(self) -> None:
+            super().__init__("https://example.convex.site", "k", dry_run=False)
+            self.cursors: list = []
+
+        def post(self, path: str, payload: dict) -> dict:
+            assert path == "activities/backfill-signers"
+            self.cursors.append(payload["cursor"])
+            last = len(self.cursors) == 3
+            return {"continueCursor": f"c{len(self.cursors)}", "isDone": last, "documents": 2}
+
+    loader = Pages()
+    assert backfill_signer_counts(21, loader=loader) == 6
+    assert loader.cursors == [None, "c1", "c2"]
+    loader.close()
+
+
+# --- staleness ------------------------------------------------------------
+
+
+def test_the_dump_age_comes_from_its_version_timestamp() -> None:
+    # VERSION 1777449783 is 2026-04-29.
+    assert stammdaten_age_days("1777449783", date(2026, 4, 29)) == 0
+    assert stammdaten_age_days("1777449783", date(2026, 12, 8)) == 223
+    assert stammdaten_age_days(None, date(2026, 12, 8)) is None
+
+
+def test_a_stale_dump_warns_in_the_roster_stage(tmp_path) -> None:
+    pipeline, _ = build(tmp_path=tmp_path)
+    pipeline.started_at = datetime(2026, 12, 8, tzinfo=UTC)
+
+    report = sync(21, pipeline=pipeline)
+
+    roster = next(s for s in report.stages if s.name == "roster")
+    assert any("Stammdaten dump is 223 days old" in note for note in roster.notes)
+    assert report.core_ok
+
+
+def test_a_fresh_dump_does_not_warn(tmp_path) -> None:
+    pipeline, _ = build(tmp_path=tmp_path)
+    pipeline.started_at = datetime(2026, 5, 1, tzinfo=UTC)
+    report = sync(21, pipeline=pipeline)
+    roster = next(s for s in report.stages if s.name == "roster")
+    assert not any("days old" in note for note in roster.notes)
+    assert STAMMDATEN_MAX_AGE_DAYS == 56
+
+
+def test_the_override_file_is_well_formed_json() -> None:
+    # A trailing comma would break every sync's office stage at import time.
+    from importlib import resources
+
+    text = resources.files("bundestrack.pipeline").joinpath("government_offices.json").read_text()
+    assert json.loads(text)["asOf"] == "2026-12-08"
