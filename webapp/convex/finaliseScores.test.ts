@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { AreaInputs } from "../lib/scoring"
-import { finaliseScores, gatherPeriod, getRankings, narrow } from "./activityScores"
+import { finaliseScores, gatherPeriod, getRankings, heldOffice, narrow } from "./activityScores"
 import { handlerOf, recordingCtx, writableCtx } from "./lib/readRecorder.testing"
 import { getMetricRankings, getRisingRankings } from "./rankings"
 
@@ -285,9 +285,147 @@ describe("rising this month", () => {
     }
     await finalise(ctx, { wahlperiode: WP, month: "2026-10" })
     const after = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
-    expect(after.notComparable).toBe(0)
+    // Only "old", which has no phase-1 inputs in either month.
+    expect(after.notComparable).toBe(1)
     expect(after.rows.length).toBeGreaterThan(0)
     for (const row of after.rows) expect(Math.abs(row.change)).toBeLessThanOrEqual(100)
+  })
+})
+
+describe("uncomputed scores", () => {
+  type Board = {
+    rows: Array<{ mpInternalId: string }>
+    uncomputed: number
+    withheld: number
+  }
+  const metric = handlerOf<object, Board>(getMetricRankings)
+
+  test("an office holder without phase-1 inputs keeps the office mark", async () => {
+    const tables = fixture()
+    const minister = tables.activityScores.find((row) => row.mpInternalId === "minister") as Row
+    minister.areaInputs = undefined
+    const { ctx } = writableCtx(tables)
+    await finalise(ctx, { wahlperiode: WP, month: null })
+    const row = minister as Row & {
+      areaScores: { office: "government" | "praesidium" | null; areas: unknown[] }
+    }
+    expect(row.areaScores.areas).toEqual([])
+    expect(row.areaScores.office).toBe("government")
+    expect(heldOffice(row)).toBe(true)
+
+    ;(tables as Record<string, Row[]>).dissentTallies = []
+    const home = handlerOf<object, Array<{ mpInternalId: string }>>(getRankings)
+    const bottom = await home(ctx, {
+      wahlperiode: WP,
+      month: null,
+      direction: "asc",
+      limit: 50,
+      requireFullDataBasis: true,
+    })
+    expect(bottom.map((r) => r.mpInternalId)).not.toContain("minister")
+  })
+
+  test("never lead a score board, never sit at its bottom, and are counted", async () => {
+    const { ctx, tables } = writableCtx(fixture())
+    await finalise(ctx, { wahlperiode: WP, month: null })
+    // A row last written before ENG-368: an absolute total, no areas at all.
+    tables.mps.push({
+      _id: "mp-legacy",
+      internalId: "legacy",
+      wahlperiode: WP,
+      name: "legacy",
+      fraktion: "SPD",
+      dipPersonId: "dip-legacy",
+      datesInOffice: { start: START, end: null },
+    })
+    tables.activityScores.push({
+      _id: "s-legacy",
+      mpInternalId: "legacy",
+      wahlperiode: WP,
+      month: null,
+      totalScore: 9000,
+    })
+    // "old" was finalised with no inputs: a placeholder 0 and an empty area list.
+    const old = tables.activityScores.find((row) => row.mpInternalId === "old") as Row
+    expect((old as Row & { areaScores: { areas: unknown[] } }).areaScores.areas).toEqual([])
+    expect(old.totalScore).toBe(0)
+
+    const top = await metric(ctx, { wahlperiode: WP, month: null, metric: "totalScore" })
+    expect(top.rows[0]?.mpInternalId).not.toBe("legacy")
+    expect(top.rows.map((r) => r.mpInternalId)).not.toContain("legacy")
+    expect(top.rows.map((r) => r.mpInternalId)).not.toContain("old")
+    expect(top.uncomputed).toBe(2)
+
+    const bottom = await metric(ctx, {
+      wahlperiode: WP,
+      month: null,
+      metric: "totalScore",
+      direction: "asc",
+    })
+    expect(bottom.rows.map((r) => r.mpInternalId)).not.toContain("old")
+    expect(bottom.rows.map((r) => r.mpInternalId)).not.toContain("legacy")
+    expect(bottom.uncomputed).toBe(2)
+
+    // A raw-count board ranks counts, which are real for every row.
+    const speeches = await metric(ctx, { wahlperiode: WP, month: null, metric: "speechCount" })
+    expect(speeches.uncomputed).toBe(0)
+
+    // The home boards apply the same rule.
+    tables.dissentTallies = []
+    const home = handlerOf<object, Array<{ mpInternalId: string }>>(getRankings)
+    const homeTop = await home(ctx, { wahlperiode: WP, month: null, limit: 50, sittingOnly: true })
+    expect(homeTop.map((r) => r.mpInternalId)).not.toContain("legacy")
+    const homeBottom = await home(ctx, {
+      wahlperiode: WP,
+      month: null,
+      direction: "asc",
+      limit: 50,
+      requireFullDataBasis: true,
+    })
+    expect(homeBottom.map((r) => r.mpInternalId)).not.toContain("old")
+  })
+})
+
+describe("rising: both months must be computed", () => {
+  const rising = handlerOf<
+    object,
+    { rows: Array<{ mpInternalId: string; change: number }>; notComparable: number }
+  >(getRisingRankings)
+
+  function twoMonths() {
+    const tables = fixture()
+    for (const row of [...tables.activityScores]) {
+      tables.activityScores.push({ ...row, _id: `${row._id}-prev`, month: "2026-10" })
+      tables.activityScores.push({ ...row, _id: `${row._id}-cur`, month: "2026-11" })
+    }
+    return tables
+  }
+
+  test("a missing previous row is not a zero", async () => {
+    const tables = twoMonths()
+    tables.activityScores = tables.activityScores.filter((row) => row._id !== "s-spd-0-prev")
+    const { ctx } = writableCtx(tables)
+    await finalise(ctx, { wahlperiode: WP, month: "2026-10" })
+    await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
+    const board = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
+    expect(board.rows.map((r) => r.mpInternalId)).not.toContain("spd-0")
+    // spd-0 (no previous row) and old (no inputs in either month).
+    expect(board.notComparable).toBe(2)
+  })
+
+  test("a previous month finalised with no areas is not comparable", async () => {
+    const tables = twoMonths()
+    const prev = tables.activityScores.find((row) => row._id === "s-spd-1-prev") as Row
+    prev.areaInputs = undefined
+    const { ctx } = writableCtx(tables)
+    await finalise(ctx, { wahlperiode: WP, month: "2026-10" })
+    await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
+    expect((prev as Row & { areaScores: { areas: unknown[] } }).areaScores.areas).toEqual([])
+    const board = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
+    expect(board.rows.map((r) => r.mpInternalId)).not.toContain("spd-1")
+    expect(board.rows.map((r) => r.mpInternalId)).not.toContain("old")
+    expect(board.notComparable).toBe(2)
+    expect(board.rows.length).toBeGreaterThan(0)
   })
 })
 
