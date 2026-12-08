@@ -1,4 +1,4 @@
-import { bucketFor, DEFAULT_WEIGHTS, type ScoreComponent, type ScoreWeights } from "./scoring"
+import { bucketFor, initiativeCredit, isRapporteurship } from "./scoring"
 import type { EventType } from "./taxonomy"
 
 /**
@@ -16,219 +16,115 @@ import type { EventType } from "./taxonomy"
 export const BUNDESRAT_REFERENCE = "dipAktivitaetBR"
 
 /**
- * What one feed entry contributed to its member's activity score.
+ * What one feed entry counts towards its member's activity score.
  *
- * ## There is no stored per-event score, and that is not an oversight
+ * ## Credit, not points
  *
- * `activityEvents` carries eight fields (convex/schema.ts) and none of them is a
- * score. The scores live in `activityScores`, one row per (MP, Wahlperiode,
- * month), and `convex/activityScores.ts` computes them from the **source**
- * tables rather than from the feed — deliberately, and it says why: "the feed is
- * derived and may lag, and a score built on derived data would compound any gap
- * in it."
+ * Since ENG-368 the score is a weighted mean of four area *percentiles*, each
+ * taken against the whole chamber. A percentile is not a sum, so no single
+ * entry carries a share of the score — but an entry does carry a fixed
+ * **credit in its area's raw count**, and that is what this module derives:
  *
- * So this module does not read a score. It re-derives the *one term* an event
- * contributes, from the same inputs the real computation uses, and refuses to
- * produce a number where that term does not exist. The alternative — showing a
- * plausible figure for every row — would be a claim about parliamentary work
- * that the sources do not make, which is the one thing this project's premise
- * rules out (AGENTS.md).
+ *  - a co-signed document (Anfrage, Antrag, Entschließungs-/Änderungsantrag,
+ *    Gesetzentwurf) credits each signatory 1/N towards **Eigene Initiativen**;
+ *  - an own question (`Frage`) credits its author 1 towards initiatives;
+ *  - a rapporteurship (`Berichterstattung`) credits 1 towards
+ *    **Ausschussarbeit**.
  *
- * ## Why an activity's contribution is recoverable at all
+ * The rules are lib/scoring.ts' `initiativeCredit` and `isRapporteurship` —
+ * the functions phase 1 of the score runs — applied to the event's title,
+ * because the pipeline sets a DIP activity event's `title` to exactly its
+ * `aktivitaetsart` (`activity_event_payloads`, pipeline/transform.py).
  *
- * `activityTallies` in convex/activities.ts buckets an MP's activities with
- * `bucketFor(row.aktivitaetsart)`, and the score is that tally times the
- * bucket's weight. The feed does not store `aktivitaetsart` — but the pipeline
- * sets a DIP activity event's **`title` to exactly that string**:
+ * ⚠ The feed has no signer count, so N is the number of members named on the
+ * grouped row (lib/feed-grouping.ts), which is the document's signatories as
+ * far as the feed has loaded them. The stored score uses the full count.
  *
- *     "title": clean_text(aktivitaet.aktivitaetsart) or aktivitaet.aktivitaetsart
- *     — `activity_event_payloads`, pipeline/src/bundestrack/pipeline/transform.py
+ * ## The kinds that carry no per-entry credit
  *
- * `clean_text` only collapses whitespace, so the value that reaches `title` is
- * the value `bucketFor` was written to match. Bucketing the title is therefore
- * reading the same field the scorer reads, not guessing from a label.
+ *  - **Votes** are a participation rate over the window's named ballots.
+ *  - **Speeches** count words; the word count lives in the `speeches` table,
+ *    and the feed event's description is prose.
+ *  - **Committee seats** are standing facts, not dated records.
+ *  - Recognised kinds the score deliberately does not count — a `Zusatzfrage`,
+ *    a government `Antwort` — and kinds nobody has classified yet.
  *
- * That equivalence is load-bearing and invisible from either file alone, so
- * lib/feed-scoring.test.ts pins it with the kinds §3.5 actually documents.
- *
- * ## The three kinds that carry no per-record score, and why
- *
- * Each is a *structural* limit of the scoring model — lib/scoring.ts names all
- * three — rather than a field nobody has populated yet:
- *
- *  - **Votes.** `voteParticipation` is a 0…1 *rate* scaled by 100, not a count.
- *    One ballot's contribution depends on how many ballots were held in the
- *    window: the same vote is worth 100/40 in a busy month and 100/3 in a quiet
- *    one. There is no number that belongs to the single event.
- *  - **Speeches.** Weighted per *word* (0.01 each), and the word count lives in
- *    the `speeches` table. The feed event's `description` is German prose —
- *    `"812 Wörter in 3 Redebeiträgen"` — assembled by `speech_event_payloads`.
- *    Parsing an integer back out of a display string would make the score depend
- *    on a sentence's wording, and it would silently yield nothing the day that
- *    sentence is translated.
- *  - **Committee work.** `committeeCount` is a standing count of seats held, not
- *    a record of events, and the pipeline emits no committee feed payloads at
- *    all. Nothing dated contributes it.
- *
- * `null` rather than `0` for all three. Zero is a *measurement* — "this
- * contributed nothing" — and every one of these contributed something the feed
- * cannot apportion. The UI must render the difference, which is why this is a
- * union rather than a number with a sentinel.
+ * `null` rather than `0` for all of these, because zero would be a
+ * measurement and these are not measurements.
  */
 
-/**
- * An event's contribution, or the reason it has none.
- *
- * `component` travels with `points` so a caller can name what was counted
- * ("Anfrage × 3,0") instead of showing a bare figure, and so the weight a
- * re-weighting reader moved is traceable to the row it changed.
- */
+/** An event's credit, or the reason it has none. */
 export type EventScore =
-  | { kind: "scored"; component: ScoreComponent; points: number }
+  | { kind: "scored"; area: "initiatives" | "committee"; points: number }
   | { kind: "unscorable"; reason: UnscorableReason }
 
 /**
- * Why a kind carries no per-record contribution. Each maps to a caveat string,
- * so the row says which limit applies rather than a generic dash — the same
- * rule components/caveat-note.tsx follows for the figures these limits qualify.
+ * Why a kind carries no per-entry credit. Each maps to a caveat string, so the
+ * row says which limit applies rather than a generic dash.
  */
 export type UnscorableReason =
   /** A rate over ballots, not a per-ballot count. */
   | "rate"
-  /** Weighted per word; the count is not on the event. */
+  /** Counted in words; the count is not on the event. */
   | "perWord"
   /** A standing count with no dated records. */
   | "standing"
-  /** An activity kind `bucketFor` does not recognise — `other`. Counted and
-   * surfaced rather than dropped, exactly as convex/activities.ts does. */
+  /** A recognised kind the score does not count (supplementary question,
+   * government answer). */
+  | "notCounted"
+  /** An activity kind nothing classifies — counted and surfaced rather than
+   * dropped, exactly as convex/activities.ts does. */
   | "unrecognised"
-  /** Made in the Bundesrat. Not Bundestag work, so not part of this score —
-   * see `bucketForActivity` in lib/scoring.ts (ENG-366). */
+  /** Made in the Bundesrat. Not Bundestag work, so not part of this score
+   * (ENG-366). */
   | "bundesrat"
 
 /** The minimum an event needs to be scored. Structural rather than importing a
- * component's type, so this module stays free of React and testable on its own —
- * the split lib/feed-grouping.ts and lib/scoring.ts already use. */
+ * component's type, so this module stays free of React and testable on its own. */
 export type ScorableEvent = {
   eventType: EventType
   title: string
-  /** Read for one value only: a Bundesrat event is never scored. Optional so
-   * every existing caller keeps compiling and keeps its meaning. */
+  /** Read for one value only: a Bundesrat event is never scored. */
   referenceType?: string | null
 }
 
-/**
- * Which score component an event type contributes to, before its title is read.
- *
- * `Record<EventType, …>` so an event type added to lib/taxonomy.ts is a compile
- * error here until someone decides what it scores — the same guard
- * `SCORE_COMPONENT_LABELS` uses in components/score-breakdown.tsx. A new kind
- * silently scoring nothing is precisely the failure `bucketFor`'s `other` exists
- * to prevent.
- *
- * `activity` maps to null because it is the pipeline's catch-all: `event_type_for`
- * returns it for any `aktivitaetsart` its patterns miss, so the *title* is the
- * only thing that can classify it, and `bucketFor` is what does that below.
- */
-const COMPONENT_BY_EVENT_TYPE: Record<EventType, ScoreComponent | UnscorableReason | null> = {
-  motion: "motions",
-  question: "questions",
-  bill: "billSponsorships",
+/** Event types whose credit is not per entry, whatever the title says. */
+const FIXED_REASON: Partial<Record<EventType, UnscorableReason>> = {
   speech: "perWord",
   vote: "rate",
   committee: "standing",
-  activity: null,
 }
 
-/** The reasons, as a set, so the union above stays the single declaration of
- * them. A reason added there without being listed here would make `scoreEvent`
- * treat it as a score component and index `weights` with it — so the `satisfies`
- * makes that a compile error rather than an `undefined` reaching the page. */
-const UNSCORABLE_REASONS = new Set([
-  "rate",
-  "perWord",
-  "standing",
-  "unrecognised",
-  "bundesrat",
-] satisfies UnscorableReason[])
-
-function isReason(value: ScoreComponent | UnscorableReason): value is UnscorableReason {
-  return (UNSCORABLE_REASONS as ReadonlySet<string>).has(value)
-}
+/** Kinds the score recognises and deliberately counts at 0 (report §3.3). */
+const NOT_COUNTED: ReadonlySet<string> = new Set([
+  "Zusatzfrage",
+  "Antwort",
+  "Erwiderung",
+  "Einleitende Ausführungen und Beantwortung",
+  "Zur Geschäftsordnung BT",
+])
 
 /**
- * What one event contributed, under `weights`.
- *
- * Pure, and weight-taking rather than weight-assuming: a signed-in reader
- * re-weights their own view from `userPreferences.customWeights`, and a feed
- * that kept scoring at the defaults while the sliders moved would disagree with
- * every other figure on the site. Same reason `rescore` exists in lib/scoring.ts.
- *
- * The per-record count is always 1 — this is one record. What varies is the
- * weight, which is the whole of what the score does with a count of one.
+ * What one member's entry credits, with `signers` the document's N (1 for a
+ * lone entry). Pure, and the same rule the score's phase 1 applies.
  */
-export function scoreEvent(
-  event: ScorableEvent,
-  weights: ScoreWeights = DEFAULT_WEIGHTS,
-): EventScore {
-  // A typed event kind scores as its kind. The title is only consulted for the
-  // `activity` catch-all, where it is the sole classifier — reading it for a
-  // kind the pipeline already routed would let a title override a decision
-  // `event_type_for` made from the same string.
-  // Checked before the title: a Bundesrat event's title is `Rede`, which
-  // would otherwise read as Bundestag speaking.
+export function scoreEvent(event: ScorableEvent, signers = 1): EventScore {
+  // Checked first: a Bundesrat event's title is `Rede`.
   if (event.referenceType === BUNDESRAT_REFERENCE)
     return { kind: "unscorable", reason: "bundesrat" }
+  const fixed = FIXED_REASON[event.eventType]
+  if (fixed) return { kind: "unscorable", reason: fixed }
 
-  const mapped = COMPONENT_BY_EVENT_TYPE[event.eventType] ?? componentFromTitle(event.title)
-
-  return isReason(mapped)
-    ? { kind: "unscorable", reason: mapped }
-    : { kind: "scored", component: mapped, points: weights[mapped] }
-}
-
-/**
- * The score bucket for a catch-all activity, from the `aktivitaetsart` its title
- * holds — or the reason that bucket carries no per-record contribution.
- *
- * ⚠ The `speeches` arm is the subtle one, and it is why this returns a union
- * rather than a bare component. `bucketFor` sends `Zwischenfrage` and
- * `Kurzintervention` to `speeches` — a spoken intervention is speech, and §5.2
- * counts the intervener's own words. But the `speeches` weight is **per word**
- * (0.01), so treating one of these as a record and multiplying by it would score
- * a whole intervention as if it were a single spoken word. The event-type guard
- * above never sees these: the pipeline's `event_type_for` has its own
- * `zwischenfrage` pattern, but a kind its patterns miss arrives here as
- * `activity` and reaches this function instead.
- *
- * `other` returns `unrecognised` for the same family of reasons: an activity
- * kind scoring nothing is information ("a kind nobody has weighted yet"), and
- * rendering it as 0,0 would present an unanswered question as a measurement.
- * §3.5 makes it reachable — `aktivitaetsart` is an open string with no published
- * value list.
- */
-function componentFromTitle(title: string): ScoreComponent | UnscorableReason {
-  const bucket = bucketFor(title)
-  switch (bucket) {
-    case "other":
-      return "unrecognised"
-    // Per word, not per record — see the warning above.
-    case "speeches":
-      return "perWord"
-    // A rate and a standing count. Unreachable from a `bucketFor` on a real
-    // `aktivitaetsart` (it buckets neither), but listed rather than defaulted so
-    // that the four per-record components below are named exhaustively and a
-    // component added to lib/scoring.ts fails the typecheck here.
-    case "voteParticipation":
-      return "rate"
-    case "committees":
-      return "standing"
-    case "motions":
-    case "questions":
-    case "reports":
-    case "billSponsorships":
-      return bucket
+  const kind = event.title.trim()
+  if (isRapporteurship({ aktivitaetsart: kind })) {
+    return { kind: "scored", area: "committee", points: 1 }
   }
+  const credit = initiativeCredit({ aktivitaetsart: kind, signerCount: signers })
+  if (credit > 0) return { kind: "scored", area: "initiatives", points: credit }
+  if (NOT_COUNTED.has(kind)) return { kind: "unscorable", reason: "notCounted" }
+  // A spoken intervention that reached the catch-all: words, not a record.
+  if (bucketFor(kind) === "speeches") return { kind: "unscorable", reason: "perWord" }
+  return { kind: "unscorable", reason: "unrecognised" }
 }
 
 /**
@@ -246,8 +142,8 @@ function componentFromTitle(title: string): ScoreComponent | UnscorableReason {
  * So there is no partial coverage to report and no sum to take: a group either
  * scores, in which case all N members contribute `per` each, or it does not, in
  * which case none of them do. That is why `total` is a multiplication rather
- * than a fold, and why the UI can honestly print "40 × 3,0" as the arithmetic
- * behind its figure.
+ * than a fold, and why the UI can honestly print "40 × 0,03" as the arithmetic
+ * behind its figure — a co-signed document totals 1, however many signed it.
  *
  * If the grouping key ever stops containing `title` or `eventType`, this stops
  * being true and the sum has to come back. lib/feed-scoring.test.ts pins the
@@ -278,19 +174,17 @@ export type GroupScore = {
  * cannot pass a group whose actors disagree, which the header explains cannot
  * happen anyway.
  */
-export function scoreGroup(
-  row: ScorableEvent & { count: number },
-  weights: ScoreWeights = DEFAULT_WEIGHTS,
-): GroupScore {
-  const per = scoreEvent(row, weights)
+export function scoreGroup(row: ScorableEvent & { count: number }): GroupScore {
+  // A grouped row is one document and its signers, so the row's member count
+  // is the N of each member's 1/N credit.
+  const per = scoreEvent(row, Math.max(1, row.count))
   return {
     per,
     total:
       per.kind === "scored"
-        ? // Rounded to two places like `computeScore` in lib/scoring.ts, and for
-          // the same reason: 0.01 × 3 is 0.030000000000000002 in binary floating
-          // point, and a total that disagrees with the arithmetic printed beside
-          // it reads as a data error.
+        ? // Rounded to two places: 1/3 × 3 is 0.9999999999999999 in binary
+          // floating point, and a total that disagrees with the arithmetic
+          // printed beside it reads as a data error.
           Math.round(per.points * row.count * 100) / 100
         : null,
     count: row.count,

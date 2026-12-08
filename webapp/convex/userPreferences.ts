@@ -1,9 +1,10 @@
-import { v } from "convex/values"
+import { type ObjectType, v } from "convex/values"
+import { isLegacyWeights } from "../lib/scoring"
 import type { Doc } from "./_generated/dataModel"
 import { type MutationCtx, mutation, query } from "./_generated/server"
 import { getUserId, requireUserId } from "./lib/auth"
 import { findMandate, photoFields } from "./mps"
-import { preferredLocale, scoreWeights } from "./schema"
+import { areaWeights, preferredLocale } from "./schema"
 
 /**
  * A signed-in user's saved weightings, followed MPs and language.
@@ -24,24 +25,66 @@ import { preferredLocale, scoreWeights } from "./schema"
  */
 
 const preferencesDoc = v.object({
-  customWeights: v.union(v.null(), scoreWeights),
+  customWeights: v.union(v.null(), areaWeights),
+  /** The stored weights are the legacy seven-component shape, served as null —
+   * so the settings page can say why its saved set no longer applies. */
+  legacyWeights: v.boolean(),
   followedMpIds: v.array(v.string()),
   preferredLocale,
 })
 
-/** What an anonymous visitor gets, and what a signed-in user starts with.
- * `customWeights: null` means "use the defaults" — distinct from a saved set
- * that happens to equal them, which must survive a change to those defaults. */
-const DEFAULTS = {
+/** What a signed-in user's row starts with — exactly the stored columns of
+ * `userPreferences`, because `ensureRow` spreads it into an insert and Convex
+ * rejects a field the table does not declare. `customWeights: null` means "use
+ * the defaults" — distinct from a saved set that happens to equal them, which
+ * must survive a change to those defaults. */
+const STORED_DEFAULTS = {
   customWeights: null,
   followedMpIds: [] as string[],
   preferredLocale: null,
 }
 
+/** What an anonymous visitor gets: the stored defaults plus the fields only
+ * the query's return shape carries (`legacyWeights` is computed, not stored). */
+const DEFAULTS = { ...STORED_DEFAULTS, legacyWeights: false }
+
+/**
+ * The document a user's first saved choice inserts. Pulled out of `ensureRow`
+ * so convex/userPreferences.test.ts can hold its keys against the table
+ * validator: `bun test` has no Convex runtime, and TypeScript's excess-property
+ * check does not see through a spread — a computed field leaking in here
+ * typechecks and then fails every first save at insert.
+ */
+export function newRow(userId: string, now: number) {
+  return { userId, ...STORED_DEFAULTS, createdAt: now, updatedAt: now }
+}
+
+/**
+ * The stored weights as the four area weights, or null.
+ *
+ * A document saved before ENG-368 holds the old seven-component weights, which
+ * name no area of the percentile score. It is served as null — "the defaults"
+ * — rather than translated: no mapping from per-count conversion factors to
+ * area weights is meaningful. The row keeps it until the user saves again,
+ * which writes the new shape.
+ */
+function storedAreaWeights(
+  weights: Doc<"userPreferences">["customWeights"],
+): ObjectType<(typeof areaWeights)["fields"]> | null {
+  if (weights === null || isLegacyWeights(weights) || !("speaking" in weights)) return null
+  return {
+    speaking: weights.speaking,
+    committee: weights.committee,
+    initiatives: weights.initiatives,
+    voting: weights.voting,
+  }
+}
+
 function toPreferencesDoc(row: Doc<"userPreferences"> | null) {
   if (!row) return DEFAULTS
   return {
-    customWeights: row.customWeights,
+    customWeights: storedAreaWeights(row.customWeights),
+    legacyWeights: row.customWeights !== null && isLegacyWeights(row.customWeights),
     followedMpIds: row.followedMpIds,
     preferredLocale: row.preferredLocale,
   }
@@ -66,12 +109,7 @@ async function ensureRow(ctx: MutationCtx, userId: string): Promise<Doc<"userPre
   const existing = await ownRow(ctx, userId)
   if (existing) return existing
   const now = Date.now()
-  const id = await ctx.db.insert("userPreferences", {
-    userId,
-    ...DEFAULTS,
-    createdAt: now,
-    updatedAt: now,
-  })
+  const id = await ctx.db.insert("userPreferences", newRow(userId, now))
   // Non-null: just inserted. Re-read rather than synthesised so the caller
   // holds the real document, timestamps included.
   return (await ctx.db.get(id))!
@@ -129,7 +167,7 @@ export const isFollowing = query({
  */
 export const updatePreferences = mutation({
   args: {
-    customWeights: v.optional(v.union(v.null(), scoreWeights)),
+    customWeights: v.optional(v.union(v.null(), areaWeights)),
     preferredLocale: v.optional(preferredLocale),
   },
   returns: preferencesDoc,
@@ -144,8 +182,8 @@ export const updatePreferences = mutation({
     // silently is not the one the user chose.
     if (args.customWeights != null) {
       for (const [component, weight] of Object.entries(args.customWeights)) {
-        if (!Number.isFinite(weight)) {
-          throw new Error(`Weight for "${component}" must be a finite number, got ${weight}`)
+        if (!Number.isFinite(weight) || weight < 0) {
+          throw new Error(`Weight for "${component}" must be a finite number ≥ 0, got ${weight}`)
         }
       }
     }

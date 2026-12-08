@@ -54,7 +54,7 @@ a crash could corrupt are the two things that are written last and atomically.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -79,7 +79,13 @@ from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
 from bundestrack.pipeline.government_offices import merge_offices, stammdaten_age_days
 from bundestrack.pipeline.join import MPResolver
-from bundestrack.pipeline.load import MAX_BATCH, BatchResult, ConvexError, ConvexLoader
+from bundestrack.pipeline.load import (
+    MAX_BATCH,
+    BatchResult,
+    ConvexAuthError,
+    ConvexError,
+    ConvexLoader,
+)
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -130,7 +136,18 @@ EXPLANATION_DRIFT_THRESHOLD = 2000
 #: Degraded is not silent: the CLI says so, the wrapper records it as its own
 #: outcome with a streak counter, and `scripts/check-sync-health.py` alerts on a
 #: long one.
-OPTIONAL_STAGES = frozenset({"enrichment", "seating", "bundesrat-activities", "government-offices"})
+#:
+#: `documented-outcomes` (ENG-371) is the unscored read model's bookkeeping: it
+#: fails while a refused side write has left a gap only the backfill can fill.
+OPTIONAL_STAGES = frozenset(
+    {
+        "enrichment",
+        "seating",
+        "bundesrat-activities",
+        "government-offices",
+        "documented-outcomes",
+    }
+)
 
 #: Bundesrat `/aktivitaet` (`f.zuordnung=BR`, ENG-366): its own watermark,
 #: because it is its own query and the Bundestag stream's mark says nothing
@@ -355,6 +372,9 @@ class Pipeline:
         #: link. See `transform.ballot_outcome_index`.
         self._ballot_outcomes: dict[transform.BallotKey, transform.BallotOutcome] = {}
         self._ambiguous_outcome_keys: set[transform.BallotKey] = set()
+        #: Set by the first refused documented-outcomes write; later ones in
+        #: this run are skipped. See `_dossier_write`.
+        self._dossier_write_error: str | None = None
 
     def close(self) -> None:
         for client in (
@@ -802,6 +822,7 @@ class Pipeline:
         stage = report.stage("committee-referrals")
         since = self._window(STREAM_REFERRALS, since)
         result = BatchResult("committee referrals")
+        dossier_events = BatchResult("dossier events")
         positions = 0
         named = 0
         seen: list[datetime] = []
@@ -816,6 +837,19 @@ class Pipeline:
             )
             if payloads:
                 result.merge(self.loader.upsert_committee_referrals(payloads))
+
+            # The covered dossiers' dated outcome events ride the same walk
+            # (ENG-371) — a decision is a `Vorgangsposition` too, so a second
+            # pass through the WAF would buy nothing (§2.6).
+            event_payloads = list(
+                transform.dossier_event_payloads(batch, wahlperiode=self.wahlperiode)
+            )
+            if event_payloads:
+                written = self._dossier_write(
+                    stage, self.loader.upsert_dossier_events, event_payloads
+                )
+                if written:
+                    dossier_events.merge(written)
 
             # Accumulated as the steps stream past rather than by keeping them:
             # only the `(sitting, tally) → Vorgang` entry is wanted, and holding
@@ -880,6 +914,7 @@ class Pipeline:
         stage.notes.append(
             f"{named} named-vote steps indexed by (sitting, tally) for the ballot join"
         )
+        stage.notes.append(str(dossier_events))
         self.state.advance(self.wahlperiode, STREAM_REFERRALS, seen, ceiling=self.started_at)
 
     # -- stage 5: activities ----------------------------------------------
@@ -910,6 +945,7 @@ class Pipeline:
         questions = BatchResult("questions")
         events = BatchResult("feed events")
         explanations = BatchResult("vote explanations")
+        roles = BatchResult("dossier roles")
         seen: list[datetime] = []
         # Activities *received* from DIP, before the roster crosswalk skips
         # any. Counted separately from `result.written` because the drift
@@ -948,10 +984,19 @@ class Pipeline:
             if explanation_payloads:
                 explanations.merge(self.loader.upsert_vote_explanations(explanation_payloads))
 
+            role_payloads = list(transform.dossier_role_payloads(batch, resolver))
+            if role_payloads:
+                written = self._dossier_write(
+                    stage, self.loader.upsert_dossier_roles, role_payloads
+                )
+                if written:
+                    roles.merge(written)
+
         stage.result = result
         stage.notes.append(str(questions))
         stage.notes.append(str(events))
         stage.notes.append(str(explanations))
+        stage.notes.append(str(roles))
         if result.skipped:
             stage.notes.append(
                 f"{result.skipped} activities name a DIP person with no roster match — "
@@ -1061,8 +1106,17 @@ class Pipeline:
         payloads: list[dict[str, Any]] = []
         seen: list[datetime] = []
 
+        dossiers: list[dict[str, Any]] = []
+        promulgations: list[dict[str, Any]] = []
         for vorgang in self.dip.iter_vorgaenge(self.wahlperiode, updated_since=since):
             seen.append(vorgang.aktualisiert)
+            # Before the `datum` check below: a dossier's status and gazette
+            # entry are worth keeping whether or not DIP dated the procedure
+            # (ENG-371), and the documented-outcomes rows need no date of it.
+            dossier = transform.dossier_payload(vorgang)
+            if dossier is not None:
+                dossiers.append(dossier)
+                promulgations.extend(transform.promulgation_event_payloads(vorgang))
             if vorgang.datum is None:
                 # No date, and the schema requires one. Skipped rather than
                 # backdated: a motion filed under a guessed date sorts into the
@@ -1078,6 +1132,12 @@ class Pipeline:
         if motions:
             stage.result = self.loader.upsert_motions(motions)
             stage.notes.append(f"{len(payloads)} records deduplicated to {len(motions)} motions")
+        for written in (
+            self._dossier_write(stage, self.loader.upsert_dossiers, dossiers),
+            self._dossier_write(stage, self.loader.upsert_dossier_events, promulgations),
+        ):
+            if written:
+                stage.notes.append(str(written))
 
         # Only for motions this run actually wrote: `upsertMotionSponsors`
         # throws when the motion is absent, and an activity can reference a
@@ -1747,6 +1807,68 @@ class Pipeline:
 
     # -- helpers -----------------------------------------------------------
 
+    def _dossier_write(
+        self,
+        stage: StageReport,
+        write: Callable[[Sequence[dict[str, Any]]], BatchResult],
+        payloads: Sequence[dict[str, Any]],
+    ) -> BatchResult | None:
+        """One documented-outcomes write (ENG-371), isolated from its host stage.
+
+        These rows ride the activity, referral and motion stages to save the
+        WAF a second walk — but they are an unscored side table, and those
+        stages are core. Deploys are manual and ordered by hand, so a pipeline
+        that reaches a deployment without the `dossier-*` routes would 404 here;
+        that must cost the read model, not the day's activities and motions.
+        The first refusal is noted on the stage and the rest of the run skips
+        the writes, rather than logging the same 404 a few hundred times.
+
+        ⚠ **Not swallowed.** The host stage still advances its watermark, so
+        the window this write covered is never re-read by a later sync — any
+        refusal (a missing route, a 400, retries exhausted on a 5xx) is a gap.
+        So the refusal is persisted as `SyncState.dossier_backfill_owed`, and
+        `report_dossier_gap` turns it into a failed optional stage on this run
+        and every run after, until `backfill-dossier-outcomes` refills the
+        period and clears it. The run is `degraded`, never `success`.
+
+        `ConvexAuthError` is not caught: a rejected key fails every write, and
+        the host stage should say so.
+        """
+        if self._dossier_write_error is not None or not payloads:
+            return None
+        try:
+            return write(payloads)
+        except ConvexAuthError:
+            raise
+        except ConvexError as error:
+            self._dossier_write_error = str(error)
+            self.state.owe_dossier_backfill(self.wahlperiode, self.started_at.isoformat())
+            note = f"⚠ documented-outcomes writes skipped for this run: {error}"
+            logger.warning(note)
+            stage.notes.append(note)
+            return None
+
+    def report_dossier_gap(self, report: RunReport) -> None:
+        """Fail the optional `documented-outcomes` stage while a gap is owed.
+
+        A note on the host stage is easy to miss and leaves the run `success`;
+        a failed optional stage makes it `degraded`, which the CLI prints, the
+        wrapper records and `check-sync-health.py` alerts on as a streak. The
+        error repeats every run until the backfill settles it, because no
+        later sync can: the windows the refused writes covered are behind the
+        watermarks now.
+        """
+        since = self.state.dossier_backfill_owed_since(self.wahlperiode)
+        if since is None:
+            return
+        stage = report.stage("documented-outcomes")
+        cause = f" ({self._dossier_write_error})" if self._dossier_write_error else ""
+        stage.error = (
+            f"documented-outcomes rows missing since {since}{cause} — run "
+            f"`pixi run pipeline backfill-dossier-outcomes --wp {self.wahlperiode}`"
+        )
+        logger.warning(stage.error)
+
     def _window(self, stream: str, since: str | None) -> str | None:
         """The `f.aktualisiert.start` this stage should ask for.
 
@@ -2201,6 +2323,120 @@ def backfill_vote_vorgang(
     return totals
 
 
+#: The DIP `f.vorgangstyp` values the documented-outcomes backfill asks for —
+#: the covered types, as a repeated filter (DIP ORs them).
+DOSSIER_VORGANGSTYPEN = tuple(transform.DOSSIER_AREAS)
+
+
+def backfill_dossier_outcomes(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Fill the documented-outcomes read model for one period (ENG-371).
+
+    The daily sync fills it going forward — roles ride the activity stage,
+    events the referral walk, dossiers and promulgations the Vorgang walk — so
+    this is the one-off for what was ingested *before* those stages wrote it.
+    Three sequential walks, each filtered to the covered dossier types so it
+    reads a fraction of the period rather than all of it:
+
+    1. `/aktivitaet` (Drucksache only) → named roles. WP21: 63 069 records,
+       ~631 pages (measured 2026-12-08).
+    2. `/vorgang` → dossier status and promulgations. WP21: 4 466, ~45 pages.
+    3. `/vorgangsposition` → dated events. WP21: 10 468, ~105 pages.
+
+    ~781 requests for WP21, all through the shared pacer (§2.6). Nothing else is
+    written: no roster re-post, no activities, motions or feed events, and no
+    watermark moves — this is not the daily sync and must not shorten its
+    window. The roster is *read* (Stammdaten + DIP `/person`, ~58 requests) to
+    resolve DIP person ids; every Convex write is an idempotent upsert, so a run
+    that dies is re-run.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run, full=True)
+    report = RunReport(wahlperiode, "backfill-dossier-outcomes")
+    marks_before = dict(run.state.watermarks)
+    filters = {"f.vorgangstyp": list(DOSSIER_VORGANGSTYPEN)}
+    try:
+        # Only the resolver sits outside a `_guard`: the roles walk needs it,
+        # the other two stages do not, so a failed roster read or roles walk
+        # costs the roles and nothing else.
+        resolver: MPResolver | None = None
+        try:
+            dump = run.stammdaten.fetch()
+            resolver = MPResolver(dump, wahlperiode, quarantine=run.state.quarantine)
+            resolver.link_dip_persons(run.dip.iter_personen(wahlperiode))
+            run.resolver = resolver
+        except Exception as error:
+            logger.exception("Resolver for dossier-roles failed")
+            report.stage("dossier-roles").error = f"resolver: {error}"
+        if resolver is not None:
+            linked = resolver
+            _guard(
+                report,
+                "dossier-roles",
+                lambda: _backfill_dossier_roles(run, report, linked, filters),
+            )
+        _guard(report, "dossiers", lambda: _backfill_dossiers(run, report, filters))
+        _guard(report, "dossier-events", lambda: _backfill_dossier_events(run, report, filters))
+        if report.ok:
+            # Every table refilled for the whole period, so whatever gap a
+            # refused daily write left is closed. Not on a partial run: the
+            # daily sync keeps reporting the gap until a full one lands.
+            run.state.settle_dossier_backfill(wahlperiode)
+    finally:
+        # Untouched by design, but restored all the same: a stage here that
+        # learns to advance a mark would otherwise quietly shorten the daily
+        # sync's window.
+        run.state.watermarks = marks_before
+        _finish(run, report, owned=owned)
+    return report
+
+
+def _backfill_dossier_roles(
+    run: Pipeline, report: RunReport, resolver: MPResolver, filters: dict[str, Any]
+) -> None:
+    stage = report.stage("dossier-roles")
+    roles = BatchResult("dossier roles")
+    for batch in _batched(
+        run.dip.iter_aktivitaeten(run.wahlperiode, **{"f.dokumentart": "Drucksache"}, **filters),
+        STREAM_BATCH,
+    ):
+        payloads = list(transform.dossier_role_payloads(batch, resolver))
+        if payloads:
+            roles.merge(run.loader.upsert_dossier_roles(payloads))
+    stage.result = roles
+
+
+def _backfill_dossiers(run: Pipeline, report: RunReport, filters: dict[str, Any]) -> None:
+    stage = report.stage("dossiers")
+    dossiers: list[dict[str, Any]] = []
+    promulgations: list[dict[str, Any]] = []
+    for vorgang in run.dip.iter_vorgaenge(run.wahlperiode, **filters):
+        dossier = transform.dossier_payload(vorgang)
+        if dossier is None:
+            continue
+        dossiers.append(dossier)
+        promulgations.extend(transform.promulgation_event_payloads(vorgang))
+    stage.result = run.loader.upsert_dossiers(dossiers)
+    stage.notes.append(str(run.loader.upsert_dossier_events(promulgations)))
+
+
+def _backfill_dossier_events(run: Pipeline, report: RunReport, filters: dict[str, Any]) -> None:
+    stage = report.stage("dossier-events")
+    result = BatchResult("dossier events")
+    for batch in _batched(
+        run.dip.iter_vorgangspositionen(run.wahlperiode, **filters), STREAM_BATCH
+    ):
+        payloads = list(transform.dossier_event_payloads(batch, wahlperiode=run.wahlperiode))
+        if payloads:
+            result.merge(run.loader.upsert_dossier_events(payloads))
+    stage.result = result
+
+
 def repair_vote_sources(
     wahlperiode: int,
     *,
@@ -2379,6 +2615,9 @@ def _run_stages(run: Pipeline, report: RunReport, *, since: str | None, incremen
         report, "bundesrat-activities", lambda: run.load_bundesrat_activities(report, since=since)
     )
     _guard(report, "motions", lambda: run.load_motions(report, since=since))
+    # After the three stages its writes ride on, so a refusal in any of them
+    # is reported by this run rather than the next.
+    _guard(report, "documented-outcomes", lambda: run.report_dossier_gap(report))
     _guard(report, "speeches", lambda: run.load_speeches(report, since=since))
     _guard(report, "votes", lambda: run.load_votes(report, incremental=incremental))
     # After the votes: the ballots it just wrote were given their outcome on
@@ -2527,6 +2766,7 @@ __all__ = [
     "RunReport",
     "StageReport",
     "backfill",
+    "backfill_dossier_outcomes",
     "init",
     "recompute_scores",
     "reingest_protocols",

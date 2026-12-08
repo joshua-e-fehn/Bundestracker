@@ -18,7 +18,7 @@ import {
 } from "./government-score"
 import {
   type AreaInputs,
-  DEFAULT_AREA_WEIGHTS,
+  DEFAULT_WEIGHTS,
   GOVERNMENT_AREA,
   reweight,
   type ScoringMember,
@@ -166,7 +166,7 @@ describe("WP21 parity with report-government.md §4.4 (F_role_raw)", () => {
 
   test("default weights reproduce the stored total; custom weights scale the role weights", () => {
     for (const s of scores.slice(-51)) {
-      expect(reweight(s.areas, DEFAULT_AREA_WEIGHTS)).toBe(s.totalScore)
+      expect(reweight(s.areas, DEFAULT_WEIGHTS)).toBe(s.totalScore)
     }
     const merz = byId.get("bt-11002666") ?? scores.at(-1)
     const areas = merz?.areas ?? []

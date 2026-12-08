@@ -323,6 +323,47 @@ class Aktivitaet(DIPModel):
         return re.search(r"§\s*31(?![0-9a-zA-Z])", self.aktivitaetsart) is not None
 
 
+def _lenient_date(value: Any) -> Any:
+    """An ISO date, or None for anything that is not one.
+
+    `verkuendung` rides on every `Vorgang`, and the motion stage validates
+    every Vorgang it reads: a malformed gazette date must cost that one date,
+    not the procedure and with it the whole stage.
+    """
+    if value is None or isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+LenientDate = Annotated[date | None, BeforeValidator(_lenient_date)]
+
+
+class Verkuendung(DIPModel):
+    """A promulgation in the federal gazette — the step after `Verabschiedet`.
+
+    Every field is optional because the spec types the whole object loosely and
+    the record is the only evidence a bill became law: a missing `fundstelle`
+    must not cost the date. Observed shape (WP21 `322244`):
+    `{"verkuendungsdatum": "2025-07-18", "fundstelle": "BGBl I 2025, 161",
+    "pdf_url": "https://www.recht.bund.de/eli/bund/BGBl_1/2025/161", …}`.
+
+    ⚠ `Verkündet` is not `in Kraft`: the separate `Vorgang.inkrafttreten` list
+    carries that date, and neither is the Bundestag's own decision.
+    """
+
+    verkuendungsdatum: LenientDate = None
+    ausfertigungsdatum: LenientDate = None
+    fundstelle: str | None = None
+    pdf_url: str | None = None
+    verkuendungsblatt_kuerzel: str | None = None
+    jahrgang: str | None = None
+    heftnummer: str | None = None
+    einleitungstext: str | None = None
+
+
 class Vorgang(DIPModel):
     """A legislative procedure — one bill, motion or enquiry, end to end."""
 
@@ -343,7 +384,7 @@ class Vorgang(DIPModel):
     kom: str | None = None
     ratsdok: str | None = None
     sek: str | None = None
-    verkuendung: list[dict[str, Any]] = Field(default_factory=list)
+    verkuendung: list[Verkuendung] = Field(default_factory=list)
     inkrafttreten: list[dict[str, Any]] = Field(default_factory=list)
     archiv: str | None = None
     mitteilung: str | None = None

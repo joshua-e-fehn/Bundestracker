@@ -7,7 +7,7 @@ import { CaveatNote } from "@/components/caveat-note"
 import { DissentBadge } from "@/components/dissent-badge"
 import { GovernmentWork } from "@/components/government-work"
 import { useLocale } from "@/components/providers/locale-provider"
-import { ScoreBreakdown, totalFor } from "@/components/score-breakdown"
+import { OfficeBadge, ScoreBreakdown, totalFor } from "@/components/score-breakdown"
 import { SourceCoverageNote } from "@/components/source-coverage-note"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -24,11 +24,11 @@ import { DEFAULT_WEIGHTS, dipIdentityGap, resolveWeights } from "@/lib/scoring"
 /**
  * The activity score, its parts, and the sliders that re-weight it.
  *
- * The whole panel turns on one architectural point from lib/scoring.ts: the
- * formula lives outside `convex/` so the cron and the browser can both run it.
- * The stored row carries the *raw counts* inside `scoreBreakdown`, so moving a
- * slider is arithmetic here — no query, no round-trip, and no chance of the
- * displayed total disagreeing with the bars beneath it.
+ * The stored row carries the four area percentiles in `areaScores`
+ * (ENG-368), so moving a slider is a weighted mean recomputed here — no query,
+ * no round-trip, and no chance of the displayed total disagreeing with the bars
+ * beneath it. Initiatives keep their stored shrunk value: r_f and b are frozen
+ * at the default weights, never re-estimated in the browser.
  *
  * Signed-out visitors get the sliders too. They are the majority (AGENTS.md:
  * signing in is optional) and the point of an adjustable weighting is lost if
@@ -147,7 +147,13 @@ export function MPScorePanel({
 
   const customised = weights !== null
   const effectiveWeights = weights ?? DEFAULT_WEIGHTS
-  const total = customised ? totalFor(period.scoreBreakdown, effectiveWeights) : period.totalScore
+  // Rows not yet finalised under the percentile score (ENG-368) carry a total
+  // on the old absolute scale: shown as "not computed", never as a percentile.
+  const areaScores = period.areaScores ?? null
+  const finalised = areaScores !== null && areaScores.areas.length > 0
+  const total = finalised
+    ? totalFor(areaScores, period.totalScore, customised ? effectiveWeights : undefined)
+    : null
 
   async function save() {
     if (!weights) return
@@ -170,12 +176,41 @@ export function MPScorePanel({
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         <div className="flex flex-col gap-1">
-          <span className="font-semibold text-5xl tabular-nums tracking-tight">
-            {formatNumber(total, locale, 1)}
-          </span>
-          <span className="text-muted-foreground text-sm">
-            {customised ? t("score.customised") : t("score.defaultWeights")}
-          </span>
+          {total === null ? (
+            <p className="text-muted-foreground text-sm">{t("score.notFinalised")}</p>
+          ) : (
+            <>
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span className="font-semibold text-5xl tabular-nums tracking-tight">
+                  {formatNumber(total, locale, 1)}
+                </span>
+                <span className="text-muted-foreground text-sm">{t("score.outOfScale")}</span>
+              </span>
+              <span className="text-muted-foreground text-sm">
+                {customised ? t("score.customised") : t("score.defaultWeights")}
+              </span>
+              {/* The exact rank among the compared members, with the noise
+                  caveat beside it rather than behind a link (ENG-368). Under
+                  custom weights the stored rank no longer applies. */}
+              {!customised && areaScores?.rank != null ? (
+                <span className="text-sm tabular-nums">
+                  {t("score.rank", {
+                    rank: formatCount(areaScores.rank, locale),
+                    count: formatCount(areaScores.rankedCount, locale),
+                  })}
+                </span>
+              ) : null}
+              {areaScores?.office ? (
+                <span className="flex flex-col items-start gap-1 pt-1">
+                  <OfficeBadge office={areaScores.office} locale={locale} />
+                  <span className="text-muted-foreground text-xs leading-relaxed">
+                    {t("score.office.hint")}
+                  </span>
+                </span>
+              ) : null}
+              <span className="text-muted-foreground text-xs">{t("score.rankNoise")}</span>
+            </>
+          )}
         </div>
 
         {/* An office holder's government area (ENG-370): office badge, the
@@ -201,11 +236,14 @@ export function MPScorePanel({
 
         <section className="flex flex-col gap-4">
           <h3 className="font-medium text-sm">{t("score.breakdown")}</h3>
-          <ScoreBreakdown
-            breakdown={period.scoreBreakdown}
-            weights={customised ? effectiveWeights : undefined}
-            locale={locale}
-          />
+          {finalised && areaScores !== null ? (
+            <ScoreBreakdown
+              scores={areaScores}
+              counts={period.scoreBreakdown}
+              weights={customised ? effectiveWeights : undefined}
+              locale={locale}
+            />
+          ) : null}
           {/* Which components this period's sources could not measure, under
               the bars showing them at zero. Three separate notes rather than
               one summary, because they have three different boundaries and a

@@ -319,6 +319,22 @@ async function main(): Promise<void> {
           scoreBreakdown: breakdown,
         })
       }
+      // Phase 1 and 2 of the percentile score (ENG-368): the totals posted
+      // above are placeholders the derived score replaces.
+      let cursor: string | null = null
+      for (;;) {
+        const slice = (await post("scores/recompute", {
+          wahlperiode: wp,
+          month: null,
+          cursor,
+        })) as {
+          nextCursor: string | null
+          hasMore: boolean
+        }
+        if (!slice.hasMore || slice.nextCursor === null) break
+        cursor = slice.nextCursor
+      }
+      await post("scores/finalise", { wahlperiode: wp, month: null })
       console.log(`  WP${wp}: scored (${roster.length} rows)`)
     } else {
       console.log(`  WP${wp}: deliberately unscored — a fresh backfill's normal state`)

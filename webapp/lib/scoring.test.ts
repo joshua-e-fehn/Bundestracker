@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import {
   bucketFor,
-  computeScore,
+  countsBreakdown,
   DEFAULT_WEIGHTS,
   DIP_PERSON_COMPONENTS,
   dipIdentityGap,
-  rescore,
+  isLegacyWeights,
   resolveWeights,
+  SCORE_AREAS,
   SCORE_COMPONENTS,
   type ScoreInputs,
 } from "./scoring"
@@ -79,63 +80,22 @@ describe("bucketFor", () => {
   })
 })
 
-describe("computeScore", () => {
-  test("a period with no recorded activity scores zero", () => {
-    const { totalScore, breakdown } = computeScore(NO_ACTIVITY)
-    expect(totalScore).toBe(0)
-    for (const component of SCORE_COMPONENTS) {
-      expect(breakdown[component].weighted).toBe(0)
-    }
-  })
-
-  test("the total is the sum of the weighted components", () => {
-    const { totalScore, breakdown } = computeScore({
-      ...NO_ACTIVITY,
-      motions: 2,
-      questions: 3,
-      committees: 1,
-    })
-    // 2*5 + 3*3 + 1*2
-    expect(totalScore).toBe(21)
-    expect(breakdown.motions).toEqual({ raw: 2, weight: 5, weighted: 10 })
-    expect(breakdown.questions).toEqual({ raw: 3, weight: 3, weighted: 9 })
-  })
-
-  test("every component is retained in the breakdown, including the zeroes", () => {
-    // A total is only ever displayed next to what produced it, so a component
-    // that contributed nothing still has to be visible as such.
-    const { breakdown } = computeScore({ ...NO_ACTIVITY, speeches: 100 })
+describe("countsBreakdown", () => {
+  test("keeps every count as measured, including the zeroes, and weights none", () => {
+    // Since ENG-368 the counts are displayed, not weighted: the score is the
+    // area percentiles. Every component is still retained.
+    const breakdown = countsBreakdown({ ...NO_ACTIVITY, motions: 2, speeches: 1500 })
     expect(Object.keys(breakdown).sort()).toEqual([...SCORE_COMPONENTS].sort())
+    expect(breakdown.motions).toEqual({ raw: 2, weight: 0, weighted: 0 })
+    expect(breakdown.speeches.raw).toBe(1500)
+    expect(breakdown.questions.raw).toBe(0)
   })
+})
 
-  test("speech volume is weighted per word, not per speech", () => {
-    // The §5.2 finding: ranking by speech count put Habeck 36 speeches above
-    // Scholz for saying 25 % less. A 1 500-word speech is worth ~15 points,
-    // roughly three written questions — not 0.01.
-    const { totalScore } = computeScore({ ...NO_ACTIVITY, speeches: 1500 })
-    expect(totalScore).toBe(15)
-  })
-
-  test("vote participation is a 0…1 rate, scaled", () => {
-    const full = computeScore({ ...NO_ACTIVITY, voteParticipation: 1 })
-    const half = computeScore({ ...NO_ACTIVITY, voteParticipation: 0.5 })
-    expect(full.totalScore).toBe(100)
-    expect(half.totalScore).toBe(50)
-  })
-
-  test("rounds to two places so equal scores do not order on a float bit", () => {
-    // The rankings index sorts on this value; 17.330000000000002 and 17.33
-    // must not be two different scores.
-    const { totalScore } = computeScore({ ...NO_ACTIVITY, speeches: 1733 })
-    expect(totalScore).toBe(17.33)
-  })
-
-  test("custom weights change the total", () => {
-    const inputs = { ...NO_ACTIVITY, speeches: 1000, questions: 1 }
-    const withDefaults = computeScore(inputs)
-    const speechesOnly = computeScore(inputs, { ...DEFAULT_WEIGHTS, questions: 0 })
-    expect(withDefaults.totalScore).toBe(13)
-    expect(speechesOnly.totalScore).toBe(10)
+describe("default area weights", () => {
+  test("are the published 35 / 40 / 20 / 5 and sum to 100", () => {
+    expect(DEFAULT_WEIGHTS).toEqual({ speaking: 35, committee: 40, initiatives: 20, voting: 5 })
+    expect(SCORE_AREAS.reduce((sum, area) => sum + DEFAULT_WEIGHTS[area], 0)).toBe(100)
   })
 })
 
@@ -146,49 +106,43 @@ describe("resolveWeights", () => {
   })
 
   test("a partial override leaves the rest at their defaults", () => {
-    const resolved = resolveWeights({ motions: 99 })
-    expect(resolved.motions).toBe(99)
-    expect(resolved.questions).toBe(DEFAULT_WEIGHTS.questions)
+    const resolved = resolveWeights({ speaking: 50 })
+    expect(resolved.speaking).toBe(50)
+    expect(resolved.committee).toBe(DEFAULT_WEIGHTS.committee)
   })
 
-  test("rejects NaN and Infinity, falling back to the default", () => {
-    // A non-finite weight makes every total it produces NaN, which then sorts
-    // unpredictably in the rankings index and cannot be repaired by a later
-    // write. It must never reach the formula.
-    expect(resolveWeights({ motions: Number.NaN }).motions).toBe(DEFAULT_WEIGHTS.motions)
-    expect(resolveWeights({ speeches: Number.POSITIVE_INFINITY }).speeches).toBe(
-      DEFAULT_WEIGHTS.speeches,
-    )
+  test("a document saved before ENG-368 resolves to the defaults", () => {
+    // The old seven-component weights name no area: they are conversion
+    // factors between counts, with no meaningful mapping onto area weights.
+    const legacy = {
+      motions: 5,
+      speeches: 0.01,
+      questions: 3,
+      reports: 4,
+      voteParticipation: 100,
+      committees: 2,
+      billSponsorships: 5,
+    }
+    expect(isLegacyWeights(legacy)).toBe(true)
+    expect(resolveWeights(legacy)).toEqual(DEFAULT_WEIGHTS)
+    expect(isLegacyWeights(DEFAULT_WEIGHTS)).toBe(false)
+    expect(isLegacyWeights(null)).toBe(false)
+  })
+
+  test("rejects NaN and Infinity, and clamps negatives to zero", () => {
+    // A non-finite weight makes every total NaN, which sorts unpredictably.
+    expect(resolveWeights({ speaking: Number.NaN }).speaking).toBe(DEFAULT_WEIGHTS.speaking)
+    expect(resolveWeights({ voting: Number.POSITIVE_INFINITY }).voting).toBe(DEFAULT_WEIGHTS.voting)
+    expect(resolveWeights({ voting: -5 }).voting).toBe(0)
   })
 
   test("a zero weight is honoured, not treated as absent", () => {
-    // Turning a component off is a legitimate choice and must survive the
-    // falsy-value trap that `||` would introduce.
-    expect(resolveWeights({ motions: 0 }).motions).toBe(0)
-  })
-})
-
-describe("rescore", () => {
-  test("recomputes a stored breakdown under new weights", () => {
-    // What the browser does as a weight slider moves: the raw counts are
-    // already in the document, so no query is needed.
-    const original = computeScore({ ...NO_ACTIVITY, motions: 4, questions: 2 })
-    expect(original.totalScore).toBe(26)
-
-    const doubled = rescore(original.breakdown, { ...DEFAULT_WEIGHTS, motions: 10 })
-    // 4*10 + 2*3
-    expect(doubled.totalScore).toBe(46)
-    expect(doubled.breakdown.motions.raw).toBe(4)
-  })
-
-  test("round-trips unchanged under the same weights", () => {
-    const original = computeScore({ ...NO_ACTIVITY, speeches: 500, committees: 3 })
-    expect(rescore(original.breakdown, DEFAULT_WEIGHTS)).toEqual(original)
+    expect(resolveWeights({ voting: 0 }).voting).toBe(0)
   })
 })
 
 describe("dipIdentityGap", () => {
-  const empty = computeScore(NO_ACTIVITY).breakdown
+  const empty = countsBreakdown(NO_ACTIVITY)
 
   test("a linked DIP id never raises the notice, even with nothing attached", () => {
     // A linked member with no motions has measurably filed none.
@@ -205,7 +159,7 @@ describe("dipIdentityGap", () => {
     // The closed-period case measured in production: the id was blanked by a
     // later roster re-post, but the records were attached while it was set.
     for (const component of DIP_PERSON_COMPONENTS) {
-      const { breakdown } = computeScore({ ...NO_ACTIVITY, [component]: 1 })
+      const breakdown = countsBreakdown({ ...NO_ACTIVITY, [component]: 1 })
       expect(dipIdentityGap(null, breakdown)).toBe(false)
     }
   })
@@ -213,7 +167,7 @@ describe("dipIdentityGap", () => {
   test("speeches and votes do not count as DIP evidence", () => {
     // They join on the Stammdaten id and the printed name, so an unlinked
     // member can have both and still be missing every DIP record.
-    const { breakdown } = computeScore({
+    const breakdown = countsBreakdown({
       ...NO_ACTIVITY,
       speeches: 5000,
       voteParticipation: 0.9,

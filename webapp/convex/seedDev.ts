@@ -1,5 +1,5 @@
 import { v } from "convex/values"
-import { computeScore, DEFAULT_WEIGHTS } from "../lib/scoring"
+import { countsBreakdown } from "../lib/scoring"
 import { EVENT_TYPES } from "../lib/taxonomy"
 import { internalMutation } from "./_generated/server"
 
@@ -167,82 +167,79 @@ export const seedDev = internalMutation({
       }
     }
 
-    // --- scores: one row per (MP, month) plus the period total ---
+    // --- scores: phase-1 inputs per (MP, month) and for the period ---
+    //
+    // Raw area inputs only, as `recomputeScores` writes them; `totalScore` and
+    // the area percentiles come from `finaliseScores`, which the caller runs
+    // after seeding (`bunx convex run activityScores:finaliseScores`). Writing
+    // totals here would be a second implementation of the score.
     let scores = 0
     for (const mp of roster) {
-      const perMonth = MONTHS.map(() => ({
-        motions: Math.floor(random() * 6),
-        speeches: Math.floor(random() * 4000),
-        questions: Math.floor(random() * 9),
-        reports: Math.floor(random() * 3),
-        voteParticipation: 0.6 + random() * 0.4,
-        committees: Math.floor(random() * 4),
-        billSponsorships: Math.floor(random() * 4),
-      }))
-
-      for (const [monthIndex, month] of MONTHS.entries()) {
-        const inputs = perMonth[monthIndex]
-        const { totalScore, breakdown } = computeScore(inputs, DEFAULT_WEIGHTS)
-        await ctx.db.insert("activityScores", {
-          mpInternalId: mp.internalId,
-          wahlperiode: WAHLPERIODE,
-          month,
-          motionCount: inputs.motions,
-          speechCount: Math.ceil(inputs.speeches / 500),
-          speechWordCount: inputs.speeches,
-          questionCount: inputs.questions,
-          reportCount: inputs.reports,
-          voteParticipationRate: inputs.voteParticipation,
-          committeeCount: inputs.committees,
-          billSponsorshipCount: inputs.billSponsorships,
-          totalScore,
-          scoreBreakdown: breakdown,
-          createdAt: now,
-          updatedAt: now,
-        })
-        scores++
-      }
-
-      // The period total: the months summed, except participation, which is a
-      // rate and averages rather than adds.
-      const total = perMonth.reduce(
-        (acc, month) => ({
-          motions: acc.motions + month.motions,
-          speeches: acc.speeches + month.speeches,
-          questions: acc.questions + month.questions,
-          reports: acc.reports + month.reports,
-          voteParticipation: acc.voteParticipation + month.voteParticipation / MONTHS.length,
-          committees: Math.max(acc.committees, month.committees),
-          billSponsorships: acc.billSponsorships + month.billSponsorships,
-        }),
-        {
-          motions: 0,
-          speeches: 0,
+      const perMonth = MONTHS.map((_, i) => {
+        const words = Math.floor(random() * 4000)
+        const initCredit = Math.round(random() * 6 * 100) / 100
+        const votesEligible = 4
+        return {
+          months: 1,
+          speakWords: words,
+          rapporteurships: Math.floor(random() * 3),
+          chair: false,
+          initCredit,
+          initOdd: i % 2 === 0 ? initCredit : 0,
+          initEven: i % 2 === 0 ? 0 : initCredit,
+          monthsOdd: i % 2 === 0 ? 1 : 0,
+          monthsEven: i % 2 === 0 ? 0 : 1,
+          votesCast: votesEligible - Math.floor(random() * 2),
+          votesEligible,
+        }
+      })
+      const counts = (inputs: (typeof perMonth)[number]) =>
+        countsBreakdown({
+          motions: Math.round(inputs.initCredit),
+          speeches: inputs.speakWords,
           questions: 0,
-          reports: 0,
-          voteParticipation: 0,
+          reports: inputs.rapporteurships,
+          voteParticipation: inputs.votesCast / inputs.votesEligible,
           committees: 0,
           billSponsorships: 0,
-        },
-      )
-      const { totalScore, breakdown } = computeScore(total, DEFAULT_WEIGHTS)
-      await ctx.db.insert("activityScores", {
+        })
+      const row = (month: string | null, inputs: (typeof perMonth)[number]) => ({
         mpInternalId: mp.internalId,
         wahlperiode: WAHLPERIODE,
-        month: null,
-        motionCount: total.motions,
-        speechCount: Math.ceil(total.speeches / 500),
-        speechWordCount: total.speeches,
-        questionCount: total.questions,
-        reportCount: total.reports,
-        voteParticipationRate: total.voteParticipation,
-        committeeCount: total.committees,
-        billSponsorshipCount: total.billSponsorships,
-        totalScore,
-        scoreBreakdown: breakdown,
+        month,
+        motionCount: Math.round(inputs.initCredit),
+        speechCount: Math.ceil(inputs.speakWords / 500),
+        speechWordCount: inputs.speakWords,
+        questionCount: 0,
+        reportCount: inputs.rapporteurships,
+        voteParticipationRate: inputs.votesCast / inputs.votesEligible,
+        committeeCount: 0,
+        billSponsorshipCount: 0,
+        totalScore: 0,
+        scoreBreakdown: counts(inputs),
+        areaInputs: inputs,
         createdAt: now,
         updatedAt: now,
       })
+
+      for (const [monthIndex, month] of MONTHS.entries()) {
+        await ctx.db.insert("activityScores", row(month, perMonth[monthIndex]))
+        scores++
+      }
+      const total = perMonth.reduce((acc, m) => ({
+        months: acc.months + m.months,
+        speakWords: acc.speakWords + m.speakWords,
+        rapporteurships: acc.rapporteurships + m.rapporteurships,
+        chair: false,
+        initCredit: acc.initCredit + m.initCredit,
+        initOdd: acc.initOdd + m.initOdd,
+        initEven: acc.initEven + m.initEven,
+        monthsOdd: acc.monthsOdd + m.monthsOdd,
+        monthsEven: acc.monthsEven + m.monthsEven,
+        votesCast: acc.votesCast + m.votesCast,
+        votesEligible: acc.votesEligible + m.votesEligible,
+      }))
+      await ctx.db.insert("activityScores", row(null, total))
       scores++
     }
 

@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, XIcon } from "lucide-react
 import Link from "next/link"
 import { CaveatNote } from "@/components/caveat-note"
 import { useLocale } from "@/components/providers/locale-provider"
-import { SCORE_COMPONENT_LABELS } from "@/components/score-breakdown"
+import { SCORE_AREA_LABELS, SCORE_AREA_MEASURES } from "@/components/score-breakdown"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { formatNumber } from "@/lib/bundestag"
@@ -16,7 +16,7 @@ import {
   DIP_URL,
   REPO_URL,
 } from "@/lib/links"
-import { DEFAULT_WEIGHTS, SCORE_COMPONENTS, type ScoreComponent } from "@/lib/scoring"
+import { DEFAULT_WEIGHTS, SCORE_AREAS } from "@/lib/scoring"
 import { cn } from "@/lib/utils"
 
 /**
@@ -24,11 +24,10 @@ import { cn } from "@/lib/utils"
  * this page exists at all when the caveats are already beside every figure.
  *
  * A client component because it is entirely translated and the language toggle
- * is client state (lib/i18n.ts). It subscribes to nothing: the score list is
- * built from `SCORE_COMPONENTS` and `DEFAULT_WEIGHTS`, so the page cannot
- * disagree with the scoring it describes — adding an eighth component to
- * lib/scoring.ts adds a row here, and a weight changed there changes the number
- * printed here in the same commit.
+ * is client state (lib/i18n.ts). It subscribes to nothing itself: the area list
+ * is built from `SCORE_AREAS` and `DEFAULT_WEIGHTS`, so the page cannot
+ * disagree with the scoring it describes, and the one live figure — r_f per
+ * Fraktion — arrives as the `reliability` slot.
  *
  * ## Reused strings, not restated ones
  *
@@ -262,34 +261,17 @@ function Contents() {
 
 // --- 1. what is counted ---------------------------------------------------
 
-/** What each component measures, in the reader's words rather than the
- * schema's. `Record<ScoreComponent, …>` for the reason `SCORE_COMPONENT_LABELS`
- * uses one: a component added to `SCORE_COMPONENTS` is a type error here until
- * this page explains it, which is the only mechanism that keeps a methodology
- * page from silently going out of date. */
-const COMPONENT_DESCRIPTIONS: Record<ScoreComponent, TranslationKey> = {
-  motions: "about.tracks.measures.motions",
-  speeches: "about.tracks.measures.speeches",
-  questions: "about.tracks.measures.questions",
-  reports: "about.tracks.measures.reports",
-  voteParticipation: "about.tracks.measures.voteParticipation",
-  committees: "about.tracks.measures.committees",
-  billSponsorships: "about.tracks.measures.billSponsorships",
-}
-
-function WhatIsCounted() {
+function WhatIsCounted({ reliability }: { reliability?: React.ReactNode }) {
   const { t, locale } = useLocale()
+  const weightSum = SCORE_AREAS.reduce((sum, area) => sum + DEFAULT_WEIGHTS[area], 0)
 
   return (
     <Section id="tracks" titleKey="about.tracks.title">
       <Prose>{t("about.tracks.body")}</Prose>
 
       {/* The column headings, carried above the list rather than as a `<thead>`
-          — see `DefinitionList` for why this is not a table. They are hidden
-          below `sm`, where the list is stacked and a two-column heading would
-          label nothing; there the terms and the weight chip are self-describing
-          and `about.tracks.column.weight` reaches a screen reader through the
-          weight's own label below. */}
+          — see `DefinitionList` for why this is not a table. Hidden below `sm`,
+          where the list is stacked; the weight's `sr-only` label carries it. */}
       <div className="hidden gap-x-6 border-border/60 border-b pb-2 font-medium text-muted-foreground text-xs sm:grid sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
         <span className="flex items-baseline justify-between gap-x-3">
           {t("about.tracks.column.component")}
@@ -298,36 +280,40 @@ function WhatIsCounted() {
         <span>{t("about.tracks.column.measures")}</span>
       </div>
 
+      {/* Built from `SCORE_AREAS` and `DEFAULT_WEIGHTS`, so the page cannot
+          disagree with the score it describes: a weight changed in
+          lib/scoring.ts changes the figure printed here in the same commit. */}
       <DefinitionList className="border-t-0">
-        {SCORE_COMPONENTS.map((component) => (
+        {SCORE_AREAS.map((area) => (
           <Definition
-            key={component}
-            term={t(SCORE_COMPONENT_LABELS[component])}
-            // Two decimals, matching components/score-breakdown.tsx — the speech
-            // weight is 0.01, and a whole-number column would print it as "0"
-            // beside a participation weight of 100, which reads as "speeches do
-            // not count". The `sr-only` label is what makes the figure
-            // intelligible below `sm`, where the heading row is hidden: without
-            // it a screen reader announces "Redebeiträge (Wörter). 0,01."
+            key={area}
+            term={t(SCORE_AREA_LABELS[area])}
             aside={
               <>
                 <span className="sr-only">{t("about.tracks.column.weight")}: </span>
-                {formatNumber(DEFAULT_WEIGHTS[component], locale, 2)}
+                {formatNumber((DEFAULT_WEIGHTS[area] / weightSum) * 100, locale)} %
               </>
             }
           >
-            {t(COMPONENT_DESCRIPTIONS[component])}
+            {t(SCORE_AREA_MEASURES[area])}
           </Definition>
         ))}
       </DefinitionList>
 
+      {/* The weights as what they are: a value judgement, stated beside them. */}
       <Prose>{t("about.tracks.weightsNote")}</Prose>
 
-      {/* The three structural limits of the score, verbatim from the strings
-          that render beside its bars on every profile. Repeated here rather
-          than rewritten: a reader who has seen them next to a chart should
-          recognise the sentence, not wonder whether this page's version is a
-          different claim. */}
+      <div className="flex flex-col gap-2">
+        <h3 className="font-medium text-base">{t("about.tracks.reliability.title")}</h3>
+        <Prose>{t("about.tracks.reliability.body")}</Prose>
+        {reliability}
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <h3 className="font-medium text-base">{t("about.tracks.notSeen.title")}</h3>
+        <Prose>{t("about.tracks.notSeen.body")}</Prose>
+      </div>
+
       <div className="flex flex-col gap-2">
         <CaveatNote>{t("score.caveat.namedVotes")}</CaveatNote>
         <CaveatNote>{t("score.caveat.committees")}</CaveatNote>
@@ -776,7 +762,13 @@ function Privacy() {
 
 // --- the page --------------------------------------------------------------
 
-export function AboutPage() {
+/**
+ * The page. `reliability` is the live r_f table (`ScoreReliability`), passed in
+ * by app/about/page.tsx rather than rendered here so this body stays a pure
+ * render with no Convex subscription — what components/about-page.test.ts
+ * relies on.
+ */
+export function AboutPage({ reliability }: { reliability?: React.ReactNode } = {}) {
   const { t } = useLocale()
 
   return (
@@ -790,7 +782,7 @@ export function AboutPage() {
 
       <Contents />
 
-      <WhatIsCounted />
+      <WhatIsCounted reliability={reliability} />
       <WhatItMisses />
       <GovernmentOffice />
       <DataSources />
