@@ -364,6 +364,20 @@ def main() -> int:
             flush=True,
         )
 
+    # Phase 2 needs every member's inputs. A window phase 1 left short holds a
+    # mix of fresh, stale and missing inputs: finalising it would publish
+    # percentiles off that mix and freeze r_f and b from it — and finalising
+    # only the complete months would difference them against a period whose
+    # parameters are still the old ones. So nothing is finalised: the scores
+    # already published stay as they are until a re-run completes phase 1.
+    if short:
+        print(
+            f"WP{options.wp} SHORT MONTHS: {' '.join(short)} — phase 1 incomplete, "
+            "finalisation skipped; the previous scores stay published. Re-run.",
+            flush=True,
+        )
+        return 1
+
     # Phase 2: percentiles need every member's inputs, so it runs once phase 1
     # has covered the whole period — the period first, then each month.
     for month in [None, *months]:

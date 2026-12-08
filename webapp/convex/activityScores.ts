@@ -588,6 +588,21 @@ export function belowExposureFloor(row: {
   )
 }
 
+/**
+ * Whether a score row carries a computed percentile score: finalised, with at
+ * least one area. Every board that ranks by `totalScore` reads only these.
+ *
+ * The rest are not zeros. A row with no `areaScores` was last written before
+ * ENG-368 and holds a total on the old absolute scale, often in the hundreds —
+ * it would lead every board. A row finalised with an empty area list had no
+ * phase-1 inputs (or the window no reference) and holds a placeholder 0 — it
+ * would be named least active. Both are "not yet computed", which the boards
+ * count rather than rank.
+ */
+export function hasComputedScore(row: { areaScores?: { areas: readonly unknown[] } }): boolean {
+  return row.areaScores !== undefined && row.areaScores.areas.length > 0
+}
+
 /** Executive offices and the Präsidium, by `governmentOffices.kind`. */
 function officeMarkFor(kind: Doc<"governmentOffices">["kind"]): "government" | "praesidium" {
   return kind.startsWith("praesidium") ? "praesidium" : "government"
@@ -667,7 +682,8 @@ const finaliseResult = v.object({
  *
  * Rows without phase-1 inputs (written before ENG-368 and not yet recomputed)
  * are set to 0 with an empty area list rather than left at their old
- * absolute-scale total, which would sort above every percentile score.
+ * absolute-scale total, which would sort above every percentile score. They
+ * keep their office mark, and the boards leave them out (`hasComputedScore`).
  */
 async function finaliseWindow(
   ctx: MutationCtx,
@@ -784,7 +800,10 @@ async function finaliseWindow(
       areaScores: {
         areas: [],
         initiatives: null,
-        office: null,
+        // Kept even without inputs: `heldOffice` is what keeps a minister or a
+        // Präsidium member off the least-active boards, and an incomplete
+        // phase 1 must not be what puts them there.
+        office: officeDuring(officesBy.get(row.mpInternalId) ?? [], window.from, window.to),
         inReference: false,
         rank: null,
         rankedCount,
@@ -1091,6 +1110,10 @@ export const getRankings = query({
         if (args.requireFullDataBasis === true && heldOffice(row)) continue
         if (compared !== null && !compared.has(mp.internalId)) continue
         if (compared !== null && belowExposureFloor(row)) continue
+        // A board of activity scores ranks computed scores only: an old
+        // absolute total would lead it, a placeholder 0 would be named least
+        // active (`hasComputedScore`). Both filtered reads are those boards.
+        if (!hasComputedScore(row)) continue
         rows.push(row)
         if (rows.length >= limit) break
       }

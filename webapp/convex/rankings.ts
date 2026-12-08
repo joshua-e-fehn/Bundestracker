@@ -25,7 +25,7 @@ import {
 import { monthRange } from "../lib/trends"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
-import { belowExposureFloor, heldOffice, monthWindow } from "./activityScores"
+import { belowExposureFloor, hasComputedScore, heldOffice, monthWindow } from "./activityScores"
 import { pageLimit } from "./lib/ingest"
 import { literalUnion } from "./lib/validators"
 import { periodRoster, photoFields } from "./mps"
@@ -214,6 +214,7 @@ async function scoredRoster(
   withheld: number
   departed: number
   lowExposure: number
+  uncomputed: number
 }> {
   const [scores, mps] = await Promise.all([
     ctx.db
@@ -248,6 +249,7 @@ async function scoredRoster(
   let withheld = 0
   let departed = 0
   let lowExposure = 0
+  let uncomputed = 0
   for (const score of scores) {
     const mp = mps.get(score.mpInternalId)
     if (!mp || !passes(mp, filters, nowMs)) continue
@@ -263,6 +265,13 @@ async function scoredRoster(
       lowExposure++
       continue
     }
+    // Nor does it rank a score that was never computed (`hasComputedScore`):
+    // an old absolute total would lead the board and a placeholder 0 would be
+    // named least active. Counted as `uncomputed`, not silently dropped.
+    if (exposureFloor && !hasComputedScore(score)) {
+      uncomputed++
+      continue
+    }
     if (eligible !== null && !eligible(mp)) {
       withheld++
       continue
@@ -276,7 +285,7 @@ async function scoredRoster(
     }
     joined.push({ score, mp })
   }
-  return { joined, withheld, departed, lowExposure }
+  return { joined, withheld, departed, lowExposure, uncomputed }
 }
 
 /**
@@ -297,6 +306,14 @@ const departedField = v.number()
  * ranks a raw count, which a short tenure cannot inflate.
  */
 const lowExposureField = v.number()
+
+/**
+ * Members a board that ranks by the activity score leaves out because their
+ * score for the window has not been computed on the percentile scale yet
+ * (`hasComputedScore`): no phase-1 inputs, or a total last written before
+ * ENG-368. Always 0 on a board that ranks a raw count.
+ */
+const uncomputedField = v.number()
 
 /** The wire shape, minus the rank — assigned after sorting. */
 function toRow(score: Doc<"activityScores">, mp: Doc<"mps">) {
@@ -395,6 +412,7 @@ export const getMetricRankings = query({
     withheld: v.number(),
     departed: departedField,
     lowExposure: lowExposureField,
+    uncomputed: uncomputedField,
   }),
   handler: async (ctx, args) => {
     // Validates `month` before anything is read: an unpadded "2026-6" is stored
@@ -402,7 +420,7 @@ export const getMetricRankings = query({
     // that looks like a month nobody worked. See `monthWindow`'s header.
     monthWindow(args.month)
 
-    const { joined, withheld, departed, lowExposure } = await scoredRoster(
+    const { joined, withheld, departed, lowExposure, uncomputed } = await scoredRoster(
       ctx,
       args.wahlperiode,
       args.month,
@@ -424,6 +442,7 @@ export const getMetricRankings = query({
       withheld,
       departed,
       lowExposure,
+      uncomputed,
     }
   },
 })
@@ -505,11 +524,12 @@ export const getNormalisedRankings = query({
      * them out too rather than being the only board that names them. */
     departed: departedField,
     lowExposure: lowExposureField,
+    uncomputed: uncomputedField,
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
 
-    const { joined, withheld, departed, lowExposure } = await scoredRoster(
+    const { joined, withheld, departed, lowExposure, uncomputed } = await scoredRoster(
       ctx,
       args.wahlperiode,
       args.month,
@@ -548,6 +568,7 @@ export const getNormalisedRankings = query({
       withheld,
       departed,
       lowExposure,
+      uncomputed,
     }
   },
 })
@@ -597,15 +618,16 @@ export const getRisingRankings = query({
     total: v.number(),
     departed: departedField,
     lowExposure: lowExposureField,
-    /** Members left out because this month or the previous one is not yet
-     * finalised on the percentile scale (ENG-368): no meaningful change. */
+    /** Members left out because this month or the previous one has no
+     * computed percentile score (ENG-368, `hasComputedScore`) — including a
+     * previous month with no row at all: no meaningful change. */
     notComparable: v.number(),
   }),
   handler: async (ctx, args) => {
     monthWindow(args.month)
     monthWindow(args.previousMonth)
 
-    const [{ joined: current, departed, lowExposure }, previous] = await Promise.all([
+    const [{ joined: current, departed, lowExposure, uncomputed }, previous] = await Promise.all([
       // Descending only — the board ranks the biggest rise first and has no
       // ascending read, so nothing is withheld here.
       scoredRoster(ctx, args.wahlperiode, args.month, args, "desc", "full", true),
@@ -623,18 +645,22 @@ export const getRisingRankings = query({
     // rise of the whole score. Such a member is left out and counted rather
     // than given a change the data does not support; `getMonthlyScoresByMP`
     // applies the same `areaScores` test to the trend chart.
+    //
+    // Both months need a computed score (`hasComputedScore`). A missing
+    // previous row is not a zero — it is a month nobody computed — and a row
+    // finalised with no areas holds a placeholder 0. Either would turn the
+    // member's whole current score into a rise. The current month's
+    // uncomputed rows never reach here: `scoredRoster` counts them in
+    // `uncomputed`, and they are added to `notComparable` below.
     const before = new Map(previous.map((row) => [row.mpInternalId, row]))
-    let notComparable = 0
+    let notComparable = uncomputed
     const rows = current.flatMap(({ score, mp }) => {
       const prior = before.get(score.mpInternalId)
-      if (
-        score.areaScores === undefined ||
-        (prior !== undefined && prior.areaScores === undefined)
-      ) {
+      if (prior === undefined || !hasComputedScore(prior)) {
         notComparable++
         return []
       }
-      const previousScore = prior?.totalScore ?? 0
+      const previousScore = prior.totalScore
       return {
         ...toRow(score, mp),
         // Re-rounded to two places: subtracting two values each rounded to two
