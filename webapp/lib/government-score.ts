@@ -406,7 +406,34 @@ export type GovernmentDetail = {
   parts: GovernmentPart[]
 }
 
-export type FinalisedMember = MemberScore & { government: GovernmentDetail | null }
+export type FinalisedMember = MemberScore & {
+  government: GovernmentDetail | null
+  /** Every day in office in the window was statutory leave and there is no
+   * backbench stretch to score instead: no areas, no rank, not a zero. */
+  excused: boolean
+}
+
+/** Months in office net of statutory leave — the denominator of every
+ * government rate, and the exposure the floor is judged on. */
+function netOfficeMonths(inputs: GovernmentInputs): number {
+  return Math.max(0, inputs.officeMonths - inputs.leaveMonths)
+}
+
+/**
+ * The exposure a member's exact rank is judged on against the floor
+ * (`belowExposureFloor` in convex/activityScores.ts). For an office holder
+ * scored on the government area it is the time actually measured: months in
+ * office net of statutory leave plus the backbench stretch. The mandate's
+ * `months` would rank a member on leave for 25 of 30 days in office on a rate
+ * divided by the other five.
+ */
+export function rankingExposure(
+  inputs: Pick<AreaInputs, "months">,
+  government: GovernmentInputs | null,
+): number {
+  if (government === null) return inputs.months
+  return netOfficeMonths(government) + (government.backbench?.months ?? 0)
+}
 
 type Rates = {
   speak: number
@@ -417,7 +444,7 @@ type Rates = {
 }
 
 function ratesOf(inputs: GovernmentInputs): Rates {
-  const months = inputs.officeMonths - inputs.leaveMonths
+  const months = netOfficeMonths(inputs)
   const per = (n: number) => (months > 0 ? n / months : 0)
   return {
     speak: per(inputs.speakWords),
@@ -491,14 +518,14 @@ export function finaliseMemberScores(
   const gov: Gov[] = []
   for (const m of members) {
     const g = m.government
-    if (!g || g.inputs.officeMonths - g.inputs.leaveMonths <= 0) continue
+    if (!g || netOfficeMonths(g.inputs) <= 0) continue
     gov.push({
       id: m.id,
       tier: tierFor(g.office.kind, g.office.ministry),
       office: g.office,
       inputs: g.inputs,
       rates: ratesOf(g.inputs),
-      pooled: g.inputs.officeMonths - g.inputs.leaveMonths >= options.minExposure,
+      pooled: netOfficeMonths(g.inputs) >= options.minExposure,
     })
   }
   const poolOf = (pred: (g: Gov) => boolean): Gov[] => {
@@ -612,15 +639,35 @@ export function finaliseMemberScores(
   const scores: FinalisedMember[] = []
   for (const m of members) {
     const own = byId.get(m.id) as MemberScore
-    const g = govDetail.get(m.id)
-    if (!g) {
-      scores.push({ ...own, government: null })
+    const gi = m.government?.inputs
+    if (!gi) {
+      scores.push({ ...own, government: null, excused: false })
       continue
     }
-    const gi = (m.government as GovernmentMember).inputs
+    const bench = byId.get(m.id + BENCH_SUFFIX)
+    const g = govDetail.get(m.id)
+    if (!g) {
+      // Every day in office was statutory leave. The days in office are never
+      // scored by the backbench formula: the window's backbench stretch is the
+      // only measured part, and without one there is nothing to score at all.
+      scores.push(
+        bench && bench.areas.length > 0
+          ? { ...bench, id: m.id, government: null, excused: false }
+          : {
+              id: m.id,
+              areas: [],
+              initiatives: null,
+              score: 0,
+              totalScore: 0,
+              rank: null,
+              government: null,
+              excused: true,
+            },
+      )
+      continue
+    }
     const benchMonths = gi.backbench?.months ?? 0
     const share = gi.officeMonths / (gi.officeMonths + benchMonths)
-    const bench = byId.get(m.id + BENCH_SUFFIX)
     const blend = bench && bench.areas.length > 0 && share < 1
     const areas = blend ? blendAreas(g.areas, share, bench.areas, 1 - share) : g.areas
     const score = totalOf(areas)
@@ -637,10 +684,17 @@ export function finaliseMemberScores(
         share: blend ? share : 1,
         backbenchScore: blend ? bench.score : null,
       },
+      excused: false,
     })
   }
 
-  rankByTotal(scores, new Set(members.filter((m) => m.ranked).map((m) => m.id)))
+  // A member excused for the whole window has no score to rank, whatever the
+  // caller's floor says.
+  const excused = new Set(scores.filter((s) => s.excused).map((s) => s.id))
+  rankByTotal(
+    scores,
+    new Set(members.filter((m) => m.ranked && !excused.has(m.id)).map((m) => m.id)),
+  )
   return { scores, parameters: base.parameters }
 }
 

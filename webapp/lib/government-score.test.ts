@@ -13,6 +13,7 @@ import {
   isGovernmentDeclaration,
   leaveSpans,
   type OfficeRecord,
+  rankingExposure,
   tierFor,
 } from "./government-score"
 import {
@@ -303,6 +304,61 @@ describe("statutory leave", () => {
     const b = base.scores.find((s) => s.id === "b")
     expect(b?.government?.parts[0].raw).toBeCloseTo(100 / 16, 10)
     expect(a?.government?.parts[0].raw).toBeCloseTo(100 / 19, 10)
+  })
+
+  // Hubertz, January 2026: every day of the month in office and on leave
+  // (excused ballots 2025-11-28 … 2026-03-05). The days in office must never be
+  // scored by the backbench formula, nor ranked as a zero.
+  test("a month entirely on leave in office is excused: no areas, no rank", () => {
+    const onLeave = govMember(
+      "hubertz",
+      govInputs({ officeMonths: 1, leaveMonths: 1 }),
+      "bundesminister",
+    )
+    const { scores } = finaliseMemberScores(
+      [
+        ...peers(),
+        govMember("other", govInputs({ officeMonths: 1, speakWords: 3000 }), "bundesminister"),
+        onLeave,
+      ],
+      { minExposure: 0.5 },
+    )
+    const h = scores.find((s) => s.id === "hubertz")
+    expect(h?.excused).toBe(true)
+    expect(h?.areas).toEqual([])
+    expect(h?.government).toBeNull()
+    expect(h?.rank).toBeNull()
+    expect(h?.totalScore).toBe(0)
+    // Everyone else is still ranked from 1, around the hole.
+    expect(scores.filter((s) => s.rank !== null)).toHaveLength(11)
+  })
+
+  test("leave covering the office part of a window scores the backbench stretch only", () => {
+    const backbench = { ...bench(0.4, 9, 10), speakWords: 4000, rapporteurships: 1 }
+    const { scores } = finaliseMemberScores(
+      [
+        ...peers(),
+        govMember("left", govInputs({ officeMonths: 0.6, leaveMonths: 0.6, backbench })),
+      ],
+      { minExposure: 0.5 },
+    )
+    const left = scores.find((s) => s.id === "left")
+    expect(left?.excused).toBe(false)
+    expect(left?.government).toBeNull()
+    expect(left?.areas.map((a) => a.area)).toContain("committee")
+  })
+
+  test("the rank floor is judged on exposure net of leave, not on the mandate", () => {
+    // Pawlik, June 2026: in office all month, on leave until the 25th.
+    const june = govInputs({ officeMonths: 1, leaveMonths: 25 / 30 })
+    expect(rankingExposure(bench(1, 1, 1), june)).toBeCloseTo(5 / 30, 10)
+    expect(rankingExposure(bench(1, 1, 1), null)).toBe(1)
+    const withBench = govInputs({
+      officeMonths: 0.4,
+      leaveMonths: 0.1,
+      backbench: bench(0.6, 1, 1),
+    })
+    expect(rankingExposure(bench(1, 1, 1), withBench)).toBeCloseTo(0.9, 10)
   })
 })
 

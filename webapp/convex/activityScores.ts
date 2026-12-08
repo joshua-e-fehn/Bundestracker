@@ -11,6 +11,7 @@ import {
   intersectSpans,
   leaveSpans,
   monthsFor,
+  rankingExposure,
 } from "../lib/government-score"
 import { partyFor } from "../lib/parties"
 import {
@@ -699,11 +700,13 @@ export function heldOffice(row: { areaScores?: { office: OfficeMark } }): boolea
  * with no areas is "not yet computed", not "too short".
  */
 export function belowExposureFloor(row: {
-  areaScores?: { areas: readonly unknown[]; rank: number | null }
+  areaScores?: { areas: readonly unknown[]; rank: number | null; excused?: boolean }
 }): boolean {
-  return (
-    row.areaScores !== undefined && row.areaScores.areas.length > 0 && row.areaScores.rank === null
-  )
+  if (row.areaScores === undefined) return false
+  // Every day in office on statutory leave: no score at all, which is not a
+  // zero to rank at the bottom or difference against (lib/government-score.ts).
+  if (row.areaScores.excused === true) return true
+  return row.areaScores.areas.length > 0 && row.areaScores.rank === null
 }
 
 /** Executive offices and the Präsidium, by `governmentOffices.kind`. */
@@ -863,8 +866,10 @@ async function finaliseWindow(
     const held = inputs.government
       ? dominantOffice(own, mp.datesInOffice, window.from, window.to, asOf)
       : null
+    const government =
+      held && inputs.government ? { office: held, inputs: inputs.government } : null
     members.push({
-      government: held && inputs.government ? { office: held, inputs: inputs.government } : null,
+      government,
       id: row.mpInternalId,
       // Fraktionslos members and Gruppen share no reference; a key no reference
       // member carries gives them no initiatives area (weight redistributed).
@@ -879,8 +884,10 @@ async function finaliseWindow(
       office,
       // The exact rank needs the same minimum exposure as the reference: a
       // rate over a fortnight is mostly noise, and would otherwise put a fresh
-      // successor at rank 1. See `belowExposureFloor`.
-      ranked: sitting && inputs.months >= minExposure,
+      // successor at rank 1. See `belowExposureFloor`. An office holder's
+      // exposure is the time actually measured — statutory leave in office
+      // taken off — or a month mostly on leave ranks a rate over a few days.
+      ranked: sitting && rankingExposure(inputs, government?.inputs ?? null) >= minExposure,
     })
   }
 
@@ -902,6 +909,7 @@ async function finaliseWindow(
         rankedCount,
         provisional,
         ...(score.government ? { government: score.government } : {}),
+        ...(score.excused ? { excused: true } : {}),
       },
     })
   }
@@ -1330,6 +1338,9 @@ export const getMonthlyScoresByMP = query({
        * an absence of computation, not a measurement of idleness, and the UI
        * has to be able to tell the reader which. */
       scored: v.boolean(),
+      /** Every day in office this month was statutory leave (ENG-370): scored
+       * as nothing rather than as zero, which the chart has to say. */
+      excused: v.boolean(),
     }),
   ),
   handler: async (ctx, args) => {
@@ -1382,6 +1393,7 @@ export const getMonthlyScoresByMP = query({
         voteInvalid: votes.invalid,
         voteAbsent: votes.absent,
         scored: row?.areaScores !== undefined,
+        excused: row?.areaScores?.excused === true,
       }
     })
   },

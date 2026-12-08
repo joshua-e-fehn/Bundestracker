@@ -771,6 +771,9 @@ const de = {
   // of computation, not of work — see `getMonthlyScoresByMP`.
   "trends.unscoredNotice":
     "{count} Monate sind noch nicht bewertet: Die nächtliche Berechnung erfasst nur den laufenden Monat. Ein Wert von 0 bedeutet dort „noch nicht berechnet“, nicht „keine Aktivität“.",
+  // A month in government office spent entirely on statutory leave (ENG-370).
+  "trends.excusedNotice":
+    "{count} Monate im Regierungsamt fallen ganz in den Mutterschutz und werden nicht bewertet. Ein Wert von 0 bedeutet dort „nicht bewertet“, nicht „keine Aktivität“.",
 
   "trends.caveat.score":
     "Der Aktivitätswert ist eine gewichtete Summe — die Gewichtung ist eine Setzung, keine Wertung. Ein Monat ohne Sitzungswoche fällt niedrig aus, ohne dass jemand weniger gearbeitet hätte.",
@@ -2944,6 +2947,8 @@ const en: Dictionary = {
   "trends.emptyChart": "Nothing was recorded for this selection in this electoral period.",
   "trends.unscoredNotice":
     "{count} months are not scored yet: the nightly computation covers only the current month. A 0 there means “not computed yet”, not “no activity”.",
+  "trends.excusedNotice":
+    "{count} months in government office fall entirely within maternity leave and are not scored. A 0 there means “not scored”, not “no activity”.",
 
   "trends.caveat.score":
     "The activity score is a weighted sum — the weighting is a choice, not a verdict. A month without a sitting week reads low without anyone having done less.",

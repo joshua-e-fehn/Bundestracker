@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { AreaInputs, GOVERNMENT_AREA } from "../lib/scoring"
-import { finaliseScores, gatherPeriod, narrow } from "./activityScores"
+import { finaliseScores, gatherPeriod, getMonthlyScoresByMP, narrow } from "./activityScores"
 import { handlerOf, recordingCtx, writableCtx } from "./lib/readRecorder.testing"
+import { getMetricRankings, getRisingRankings } from "./rankings"
 
 /**
  * "Regierungsarbeit im Parlament" (ENG-370) on the Convex side: what phase 1
@@ -295,5 +296,168 @@ describe("phase 2: the government area", () => {
       if (String(row.mpInternalId).startsWith("psts")) continue
       expect(row.totalScore).toBe((byId.get(row.mpInternalId as string) as Stored).totalScore)
     }
+  })
+})
+
+// --- statutory leave in office (the Hubertz case) ----------------------------------
+
+/** Hubertz's real excused ballots (WP21, "gesetzlicher Mutterschutz"): one
+ * leave span 2025-11-28 … 2026-03-05, which covers all of January 2026. */
+const HUBERTZ_LEAVE = [
+  "2025-11-28",
+  "2025-12-04",
+  "2025-12-05",
+  "2025-12-18",
+  "2025-12-19",
+  "2026-01-30",
+  "2026-02-27",
+  "2026-03-05",
+]
+
+describe("a month on statutory leave in office", () => {
+  const minister = {
+    _id: "o-h",
+    mpInternalId: "hubertz",
+    wahlperiode: WP,
+    kind: "bundesminister",
+    title: "Bundesministerin",
+    ministry: "Bundesministerium für Wohnen, Stadtentwicklung und Bauwesen",
+    startDate: "2025-05-06",
+    endDate: null,
+  }
+
+  test("phase 1 nets the whole of January 2026 off the office exposure", async () => {
+    const { ctx } = recordingCtx({
+      governmentOffices: [minister],
+      activities: [],
+      speeches: [],
+      voteRecords: HUBERTZ_LEAVE.map((date, i) => ({
+        _id: `h${i}`,
+        mpInternalId: "hubertz",
+        wahlperiode: WP,
+        date,
+        vote: "absent",
+        remark: "gesetzlicher Mutterschutz",
+      })),
+      committeeMemberships: [],
+    })
+    const period = await gatherPeriod(ctx, "hubertz", WP)
+    const january = narrow(period, MANDATE, "2026-01", AS_OF).area.government
+    expect(january?.officeMonths).toBe(1)
+    expect(january?.leaveMonths).toBe(1)
+    expect(january?.backbench).toBeNull()
+  })
+
+  function monthFixture() {
+    const fixture = phase2Fixture()
+    const january = (row: Row): Row => ({ ...row, _id: `${row._id}-jan`, month: "2026-01" })
+    const december = (row: Row): Row => ({ ...row, _id: `${row._id}-dec`, month: "2025-12" })
+    const monthly = (area: AreaInputs): AreaInputs => ({
+      ...area,
+      months: 1,
+      monthsOdd: 0.5,
+      monthsEven: 0.5,
+    })
+    const rows = fixture.activityScores
+      .filter((row) => !String(row.mpInternalId).startsWith("psts"))
+      .map((row) => ({ ...row, areaInputs: monthly(row.areaInputs as AreaInputs) }))
+    fixture.mps.push({
+      _id: "mp-hubertz",
+      internalId: "hubertz",
+      wahlperiode: WP,
+      name: "hubertz",
+      fraktion: "SPD",
+      datesInOffice: MANDATE,
+    })
+    const gov = (leaveMonths: number) => ({
+      ...monthly(inputs(5)),
+      government: {
+        officeMonths: 1,
+        leaveMonths,
+        speakWords: 0,
+        answers: 0,
+        befragungen: 0,
+        declarations: 0,
+        bundesrat: 0,
+        votesCast: 0,
+        votesEligible: 0,
+        backbench: null,
+      },
+    })
+    const hubertz = { _id: "s-hubertz", mpInternalId: "hubertz", wahlperiode: WP, totalScore: 0 }
+    fixture.activityScores = [
+      ...rows.map(december),
+      ...rows.map(january),
+      // December: in office, leave from the 28th of November on — 4 of 31
+      // days measured, below the half-month floor.
+      december({ ...hubertz, areaInputs: gov(27 / 31) }),
+      january({ ...hubertz, areaInputs: gov(1) }),
+    ]
+    fixture.governmentOffices = [{ ...minister }]
+    return fixture
+  }
+
+  test("is excused: no areas, no rank, off the boards and out of the rising diff", async () => {
+    const { ctx, tables } = writableCtx(monthFixture())
+    await finalise(ctx, { wahlperiode: WP, month: "2025-12" })
+    await finalise(ctx, { wahlperiode: WP, month: "2026-01" })
+    const rows = tables.activityScores as Array<
+      Stored & { month: string | null; areaScores: Stored["areaScores"] & { excused?: boolean } }
+    >
+    const jan = rows.find((r) => r.mpInternalId === "hubertz" && r.month === "2026-01")
+    expect(jan?.areaScores.excused).toBe(true)
+    expect(jan?.areaScores.areas).toEqual([])
+    expect(jan?.areaScores.rank).toBeNull()
+    expect(jan?.areaScores.office).toBe("government")
+    // Never the backbench formula for days in office.
+    expect(jan?.areaScores.areas.map((a) => a.area)).not.toContain("committee")
+
+    // December: scored on the government formula, but four measured days are
+    // below the floor, so no exact rank.
+    const dec = rows.find((r) => r.mpInternalId === "hubertz" && r.month === "2025-12")
+    expect(dec?.areaScores.government).toBeDefined()
+    expect(dec?.areaScores.rank).toBeNull()
+
+    tables.dissentTallies = []
+    const metric = handlerOf<
+      object,
+      { rows: Array<{ mpInternalId: string }>; lowExposure: number }
+    >(getMetricRankings)
+    for (const month of ["2025-12", "2026-01"]) {
+      const board = await metric(ctx, { wahlperiode: WP, month, metric: "totalScore" })
+      expect(board.rows.map((r) => r.mpInternalId)).not.toContain("hubertz")
+      expect(board.lowExposure).toBe(1)
+    }
+
+    // February back in office: the excused January is no zero to rise from.
+    for (const row of rows.filter((r) => r.month === "2026-01")) {
+      rows.push({ ...row, _id: `${row._id}-feb`, month: "2026-02" })
+    }
+    const feb = rows.find((r) => r.mpInternalId === "hubertz" && r.month === "2026-02") as Row
+    feb.areaInputs = {
+      ...(feb.areaInputs as AreaInputs),
+      government: {
+        ...((feb.areaInputs as AreaInputs).government as object),
+        leaveMonths: 0,
+        speakWords: 9000,
+      },
+    }
+    await finalise(ctx, { wahlperiode: WP, month: "2026-02" })
+    const rising = handlerOf<
+      object,
+      { rows: Array<{ mpInternalId: string }>; notComparable: number }
+    >(getRisingRankings)
+    const board = await rising(ctx, { wahlperiode: WP, month: "2026-02", previousMonth: "2026-01" })
+    expect(board.rows.map((r) => r.mpInternalId)).not.toContain("hubertz")
+    expect(board.notComparable).toBe(1)
+
+    // The trend chart names the month rather than drawing an unexplained 0.
+    const trend = handlerOf<object, Array<{ month: string; excused: boolean }>>(
+      getMonthlyScoresByMP,
+    )
+    tables.voteRecords = []
+    const points = await trend(ctx, { mpInternalId: "hubertz", wahlperiode: WP })
+    expect(points.find((p) => p.month === "2026-01")?.excused).toBe(true)
+    expect(points.find((p) => p.month === "2026-02")?.excused).toBe(false)
   })
 })

@@ -315,6 +315,9 @@ export const areaScores = v.object({
   provisional: v.boolean(),
   /** Executive office holders: how the government area was scored (ENG-370). */
   government: v.optional(governmentDetail),
+  /** Every day in office in the window was statutory leave, with no backbench
+   * stretch: not scored, not ranked, not a zero (ENG-370). Absent otherwise. */
+  excused: v.optional(v.boolean()),
 })
 
 /**
