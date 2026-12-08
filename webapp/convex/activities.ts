@@ -95,11 +95,22 @@ export type SignerKey = ObjectType<typeof signerKeyFields>
 
 /**
  * Rows a single recount transaction may read before it hands the remaining
- * documents to a fresh one. Half of Convex's 32 000 documents-read limit, so
- * the one document that pushes past it (at most `MAX_SIGNER_ROWS + 1` more)
- * still lands well inside.
+ * documents to a fresh one. Half of Convex's 32 000 documents-read limit.
+ * Checked *before* each document, and one document reads at most
+ * `MAX_SIGNER_ROWS + 1` rows, so a run never reads more than
+ * `SIGNER_READ_BUDGET + MAX_SIGNER_ROWS + 1` — still well inside.
  */
 export const SIGNER_READ_BUDGET = 16_000
+
+/**
+ * Rows a single recount transaction may patch before it hands the remaining
+ * documents on. Half of Convex's 16 000 documents-written limit — the tighter
+ * of the two, and the one that binds on the first recount after
+ * `resync-activities`, when no row has a count yet and every row read is also
+ * a row patched. Checked before each document like the read budget, so a run
+ * never patches more than `SIGNER_WRITE_BUDGET + MAX_SIGNER_ROWS` rows.
+ */
+export const SIGNER_WRITE_BUDGET = 8_000
 
 /**
  * Rows read per document before the count is given up as not a co-signature.
@@ -200,9 +211,11 @@ async function recountDocument(
  * transaction keeps the ingestion write from conflicting with a concurrent
  * recount of the same document.
  *
- * Stops at `SIGNER_READ_BUDGET` rows and reschedules the documents it did not
+ * Stops once it has read `SIGNER_READ_BUDGET` rows or patched
+ * `SIGNER_WRITE_BUDGET` of them, and reschedules the documents it did not
  * reach, so any number of keys finishes without one transaction growing past
- * the limit. Idempotent: recounting a document twice patches nothing the
+ * either limit. A scheduled mutation that aborts on a limit is not retried, so
+ * staying inside both is what makes every key eventually counted. Idempotent: recounting a document twice patches nothing the
  * second time.
  */
 export const refreshSignerCounts = internalMutation({
@@ -213,7 +226,7 @@ export const refreshSignerCounts = internalMutation({
     let patched = 0
     let done = 0
     for (const key of args.keys) {
-      if (read >= SIGNER_READ_BUDGET) break
+      if (read >= SIGNER_READ_BUDGET || patched >= SIGNER_WRITE_BUDGET) break
       const result = await recountDocument(ctx, key)
       read += result.read
       patched += result.patched

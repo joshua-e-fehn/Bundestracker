@@ -7,6 +7,7 @@ import {
   MAX_SIGNER_ROWS,
   refreshSignerCounts,
   SIGNER_READ_BUDGET,
+  SIGNER_WRITE_BUDGET,
   signerCountsFor,
   signerKeys,
 } from "./activities"
@@ -181,6 +182,35 @@ describe("refreshSignerCounts", () => {
     expect(result.remaining).toBeGreaterThan(0)
     expect(result.documents + result.remaining).toBe(keys.length)
     expect(scheduled).toHaveLength(1)
+  })
+
+  test("stays inside the write limit when every row read needs a patch", async () => {
+    // The first recount after `resync-activities`: no row carries a count yet,
+    // so each row read is also a row written. Convex allows 16 000 writes but
+    // 32 000 reads — a read budget alone would let a run abort on writes.
+    const perDocument = MAX_SIGNER_ROWS
+    const documents = Math.ceil(SIGNER_READ_BUDGET / perDocument) + 2
+    const rows = Array.from({ length: documents * perDocument }, (_, i) =>
+      activity({
+        _id: `r-${i}`,
+        mpInternalId: `bt-${i % perDocument}`,
+        documentNumber: `21/${Math.floor(i / perDocument)}`,
+      }),
+    )
+    const keys = Array.from({ length: documents }, (_, d) => ({
+      wahlperiode: 21,
+      documentNumber: `21/${d}`,
+      aktivitaetsart: "Kleine Anfrage",
+    }))
+    const { ctx, patches, scheduled } = mutationCtx({ activities: rows })
+    const result = await refresh(ctx, { keys })
+
+    expect(patches.length).toBe(result.patched)
+    expect(result.patched).toBeLessThanOrEqual(SIGNER_WRITE_BUDGET + MAX_SIGNER_ROWS)
+    expect(result.patched).toBeLessThan(16_000)
+    expect(result.remaining).toBeGreaterThan(0)
+    expect(result.documents + result.remaining).toBe(keys.length)
+    expect(scheduled).toEqual([{ keys: keys.slice(result.documents) }])
   })
 
   test("leaves a container document uncounted rather than claiming co-signers", async () => {
