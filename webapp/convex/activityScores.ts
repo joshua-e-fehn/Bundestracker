@@ -1194,10 +1194,7 @@ export const getMonthlyScoresByMP = query({
     // back as the row it is.
     const scored = new Map<string, Doc<"activityScores">>()
     for (const row of rows) {
-      // A row finalised before ENG-368 carries a total on the old absolute
-      // scale, which a percentile chart cannot share an axis with. It is
-      // "not computed" until the month is recomputed, not a data point.
-      if (row.month !== null && row.areaScores !== undefined) scored.set(row.month, row)
+      if (row.month !== null) scored.set(row.month, row)
     }
 
     const months = [...new Set([...scored.keys(), ...ballots.keys()])].sort()
@@ -1214,13 +1211,16 @@ export const getMonthlyScoresByMP = query({
         committeeCount: row?.committeeCount ?? 0,
         billSponsorshipCount: row?.billSponsorshipCount ?? 0,
         voteParticipationRate: row?.voteParticipationRate ?? 0,
-        totalScore: row?.totalScore ?? 0,
+        // A row last finalised before ENG-368 carries a total on the old
+        // absolute scale, which cannot share an axis with percentile scores:
+        // its counts stand, its score is "not computed" until recomputed.
+        totalScore: row?.areaScores !== undefined ? row.totalScore : 0,
         voteYes: votes.yes,
         voteNo: votes.no,
         voteAbstain: votes.abstain,
         voteInvalid: votes.invalid,
         voteAbsent: votes.absent,
-        scored: row !== undefined,
+        scored: row?.areaScores !== undefined,
       }
     })
   },
