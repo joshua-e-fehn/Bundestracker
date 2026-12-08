@@ -204,6 +204,11 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
   // Every board compares the same population, so every result carries the
   // count of members it leaves out for having left — see `rankedMandates`.
   const departed = result?.departed ?? 0
+  // Boards ranking by the activity score leave out members below its exposure
+  // floor (ENG-368) — a rate over a fortnight in office is mostly noise.
+  const lowExposure = result !== undefined && "lowExposure" in result ? result.lowExposure : 0
+  // The rising board differences only months both on the percentile scale.
+  const notComparable = risingResult?.notComparable ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const sortField =
     sort?.field ??
@@ -358,6 +363,18 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
         // roster read as the whole roster unless the page says otherwise.
         <p className="text-muted-foreground text-xs">
           {t("rankings.departedExcluded", { count: departed })}
+        </p>
+      ) : null}
+
+      {lowExposure > 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.lowExposureExcluded", { count: lowExposure })}
+        </p>
+      ) : null}
+
+      {board.kind === "rising" && notComparable > 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.risingNotComparable", { count: notComparable })}
         </p>
       ) : null}
 

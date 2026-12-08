@@ -340,6 +340,10 @@ const de = {
   // beside the board so 630 rows of 635 mandates is not read as the roster.
   "rankings.departedExcluded":
     "{count} ausgeschiedene(s) Mandat(e) nicht im Vergleich: Wer während der laufenden Wahlperiode ausgeschieden ist, hat seine Werte nur bis zum Ausscheiden gesammelt und wird nicht mit den amtierenden Abgeordneten verglichen. Profil und Werte bleiben erhalten — im Abgeordnetenverzeichnis über den Filter „Status“.",
+  "rankings.lowExposureExcluded":
+    "{count} Mandat(e) ohne Platz: weniger als sechs Monate im Amt in der Wahlperiode (bei Monatswerten: weniger als der halbe Monat). Jeder Bereich ist eine Rate je Monat im Amt — über wenige Wochen gemessen ist sie vor allem Zufall. Die Werte stehen im Profil.",
+  "rankings.risingNotComparable":
+    "{count} Mandat(e) ohne Vergleich: Für diesen oder den Vormonat liegt noch kein Wert auf der Perzentil-Skala vor.",
   "rankings.noPreviousMonth":
     "Für die gesamte Wahlperiode gibt es keinen Vormonat. Wählen Sie einen Monat.",
 
@@ -2690,6 +2694,10 @@ const en: Dictionary = {
     "{count} mandate(s) not shown in ascending order: the bottom of a board names only members with complete data matching and — for totals — a full mandate over the period. A member who joined late, left, or has no DIP person record would sit there for want of data, not of activity.",
   "rankings.departedExcluded":
     "{count} departed mandate(s) not compared: a member who left during the running electoral period only accumulated activity until they left, so they are not compared with sitting members. Their profile and figures remain — find them in the member directory with the “Status” filter.",
+  "rankings.lowExposureExcluded":
+    "{count} mandate(s) not ranked: under six months in office in the electoral period (for a month: under half the month). Every area is a rate per month in office, and over a few weeks it is mostly chance. The figures remain on the profile.",
+  "rankings.risingNotComparable":
+    "{count} mandate(s) not compared: this month or the previous one has no score on the percentile scale yet.",
   "rankings.noPreviousMonth":
     "The whole electoral period has no previous month. Pick a month instead.",
 
