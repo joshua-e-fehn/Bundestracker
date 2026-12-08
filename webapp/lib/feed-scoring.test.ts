@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { type GroupableEvent, groupFeedEvents } from "./feed-grouping"
 import { type ScorableEvent, scoreEvent, scoreGroup, sortableScore } from "./feed-scoring"
+import { formatCredit } from "./format"
 
 /**
  * Tests for the feed's per-event score contribution.
@@ -269,5 +270,25 @@ describe("sortableScore", () => {
         count: 2,
       }),
     ).toBe(1)
+  })
+})
+
+describe("formatCredit", () => {
+  // A credit is printed beside every feed entry. With more than 200
+  // signatories a 1/N share is under 0.005, which two decimals printed as "+0".
+  test("a 1/N share of a document with 209 signatories is not printed as 0", () => {
+    expect(formatCredit(1 / 209, "en")).toBe("0.0048")
+    expect(formatCredit(1 / 209, "de")).toBe("0,0048")
+    expect(formatCredit(1 / 735, "en")).not.toBe("0")
+  })
+
+  test("ordinary shares and whole credits keep their short form", () => {
+    expect(formatCredit(1 / 40, "en")).toBe("0.025")
+    expect(formatCredit(0.5, "en")).toBe("0.5")
+    expect(formatCredit(1, "en")).toBe("1")
+    expect(formatCredit(12.345, "en")).toBe("12.35")
+    expect(formatCredit(1234, "de")).toBe("1.234")
+    expect(formatCredit(0, "en")).toBe("0")
+    expect(formatCredit(Number.NaN, "en")).toBe("—")
   })
 })

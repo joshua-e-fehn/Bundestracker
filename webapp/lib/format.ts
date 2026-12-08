@@ -78,16 +78,22 @@ export function formatScore(value: number, locale: Locale): string {
 }
 
 /**
- * A feed entry's credit towards an area count (lib/feed-scoring.ts): up to two
- * decimals, because a 1/40 share of a co-signed Anfrage is 0.025 and one
- * decimal would print it as 0.
+ * A feed entry's credit towards an area count (lib/feed-scoring.ts).
+ *
+ * Below 1 it keeps two significant digits rather than two decimals: a 1/N
+ * share of a document with more than 200 signatories is under 0.005, which two
+ * decimals print as "+0" — an activity that earns credit shown as earning none.
+ * From 1 up, two decimals, so a whole credit stays "12" and never "12.0".
  */
 export function formatCredit(value: number, locale: Locale): string {
   if (!Number.isFinite(value)) return "—"
-  return new Intl.NumberFormat(intlLocale(locale), {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(value)
+  const small = value !== 0 && Math.abs(value) < 1
+  return new Intl.NumberFormat(
+    intlLocale(locale),
+    small
+      ? { maximumSignificantDigits: 2 }
+      : { minimumFractionDigits: 0, maximumFractionDigits: 2 },
+  ).format(value)
 }
 
 /** A 0…1 rate as a whole percentage. Used for vote participation, which is a

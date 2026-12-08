@@ -33,6 +33,19 @@ function mp(id: string, datesInOffice: { start: string; end: string | null }, di
 }
 
 const breakdown = { raw: 0, weight: 1, weighted: 0 }
+/** A finalised percentile score: the boards that rank by `totalScore` read
+ * only these (`hasComputedScore`). */
+function computed(totalScore: number) {
+  return {
+    areas: [{ area: "speaking", weight: 1, percentile: totalScore, raw: 0 }],
+    initiatives: null,
+    office: null,
+    inReference: true,
+    rank: 1,
+    rankedCount: 12,
+    provisional: false,
+  }
+}
 function score(id: string, totalScore: number) {
   return {
     _id: `score-${id}`,
@@ -48,6 +61,7 @@ function score(id: string, totalScore: number) {
     voteParticipationRate: 0,
     committeeCount: 0,
     billSponsorshipCount: 0,
+    areaScores: computed(totalScore),
     scoreBreakdown: {
       motions: breakdown,
       speeches: breakdown,
