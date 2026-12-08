@@ -440,6 +440,24 @@ def offices(ctx: click.Context, electoral_period: int) -> None:
 
 
 @cli.command()
+@_WP_OPTION
+@click.pass_context
+def absences(ctx: click.Context, electoral_period: int) -> None:
+    """Replay a period's documented absences.
+
+    Posts bundestrack/pipeline/mandate_absences.json for the period, replacing
+    what is stored; run after editing that file, then `scores` so ranks and
+    the reference pick it up. Touches no DIP endpoint.
+    """
+    _run(
+        ctx,
+        "absences",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.refresh_mandate_absences(electoral_period, **kwargs),
+    )
+
+
+@cli.command()
 @click.pass_context
 def status(ctx: click.Context) -> None:
     """Print the resolved configuration and exit.

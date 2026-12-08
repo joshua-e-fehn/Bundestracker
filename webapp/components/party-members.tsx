@@ -2,6 +2,7 @@
 
 import { useQuery } from "convex/react"
 import Link from "next/link"
+import { AbsenceBadge } from "@/components/absence-note"
 import { MPPhoto } from "@/components/mp-photo"
 import { PartyBadge } from "@/components/party-badge"
 import { useLocale } from "@/components/providers/locale-provider"
@@ -156,6 +157,13 @@ export function PartyMembers({ party, wahlperiode }: { party: PartyKey; wahlperi
                       running period is listed with their group but not
                       numbered against it — see `departedOn` on
                       `getPartyMembers`. */}
+                  {/* ...or one with a documented absence, said with its
+                      reason and source (lib/absences.ts). */}
+                  {row.absence ? (
+                    <span className="mt-1 flex">
+                      <AbsenceBadge absence={row.absence} locale={locale} />
+                    </span>
+                  ) : null}
                   {row.departedOn !== null && (
                     <span className="block text-muted-foreground text-xs">
                       {t("mp.departedOn", {

@@ -2,6 +2,7 @@
 
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react"
 import Link from "next/link"
+import { AbsenceBadge } from "@/components/absence-note"
 import { MandateBadge } from "@/components/mandate-badge"
 import { MPPhoto } from "@/components/mp-photo"
 import { PartyBadge } from "@/components/party-badge"
@@ -17,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import type { MandateAbsence } from "@/lib/absences"
 import { formatBy, initials } from "@/lib/format"
 import type { BoardColumn } from "@/lib/leaderboards"
 import type { OfficeMark } from "@/lib/scoring"
@@ -55,6 +57,8 @@ export type RankingTableRow = {
   totalScore: number
   /** Area percentiles and office badge (ENG-368); absent until finalised. */
   areaScores?: { office: OfficeMark } | null
+  /** A documented absence in the window, with its reason and source. */
+  absence?: MandateAbsence | null
 } & Record<string, unknown>
 
 function officeOf(row: RankingTableRow): OfficeMark {
@@ -172,6 +176,13 @@ export function RankingsTable({
               <span className="sm:hidden">
                 <PartyBadge fraktion={row.fraktion} className="mt-1" />
               </span>
+              {/* Under the name at every width: a documented absence is the
+                  context a low figure must never be read without. */}
+              {row.absence ? (
+                <span className="mt-1 flex">
+                  <AbsenceBadge absence={row.absence} locale={locale} />
+                </span>
+              ) : null}
             </TableCell>
 
             {/* The mandate type rides in the group's column rather than taking

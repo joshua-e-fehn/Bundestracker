@@ -315,6 +315,11 @@ function WhatIsCounted({ reliability }: { reliability?: React.ReactNode }) {
       </div>
 
       <div className="flex flex-col gap-2">
+        <h3 className="font-medium text-base">{t("about.tracks.absences.title")}</h3>
+        <Prose>{t("about.tracks.absences.body")}</Prose>
+      </div>
+
+      <div className="flex flex-col gap-2">
         <CaveatNote>{t("score.caveat.namedVotes")}</CaveatNote>
         <CaveatNote>{t("score.caveat.committees")}</CaveatNote>
         <CaveatNote>{t("score.caveat.speechWords")}</CaveatNote>

@@ -2,6 +2,7 @@
 
 import { ArrowDownIcon, ExternalLinkIcon } from "lucide-react"
 import Link from "next/link"
+import { MandateAbsenceNote } from "@/components/absence-note"
 import { ActivityHeatmap } from "@/components/activity-heatmap"
 import { FollowButton } from "@/components/follow-button"
 import { FraktionBadge } from "@/components/fraktion-badge"
@@ -261,6 +262,9 @@ export function MPProfile({
         </aside>
 
         <div className="flex flex-col gap-6">
+          {/* Above the score, so nobody reads the number before the reason
+              behind it (lib/absences.ts). Renders nothing for most members. */}
+          <MandateAbsenceNote mpInternalId={mp.internalId} wahlperiode={wahlperiode} />
           <MPScorePanel
             mpInternalId={mp.internalId}
             dipPersonId={mp.dipPersonId}

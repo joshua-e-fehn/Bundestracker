@@ -86,6 +86,7 @@ from bundestrack.pipeline.load import (
     ConvexError,
     ConvexLoader,
 )
+from bundestrack.pipeline.mandate_absences import absence_payloads
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -145,6 +146,7 @@ OPTIONAL_STAGES = frozenset(
         "seating",
         "bundesrat-activities",
         "government-offices",
+        "mandate-absences",
         "documented-outcomes",
     }
 )
@@ -793,6 +795,34 @@ class Pipeline:
         result.record(
             self.loader.post(
                 "government-offices", {"wahlperiode": self.wahlperiode, "offices": offices}
+            )
+        )
+        stage.result = result
+
+    # -- stage 4a': documented absences -----------------------------------
+
+    def load_mandate_absences(self, report: RunReport) -> None:
+        """The reviewed absence file → `mandateAbsences`, the period replaced.
+
+        Shaped like `load_government_offices`, with one difference: an empty
+        list *is* posted. The file is the only source, so an entry removed
+        from it must leave the site, and an empty file says exactly that.
+        """
+        stage = report.stage("mandate-absences")
+        absences, merge = absence_payloads(self._require_resolver(), self.wahlperiode)
+        stage.notes.append(merge.summary())
+        if merge.skipped_not_on_roster:
+            stage.notes.append(
+                "Absence entries naming no roster MP: " + ", ".join(merge.skipped_not_on_roster)
+            )
+        if len(absences) > MAX_BATCH:  # pragma: no cover - a handful per period
+            raise ConvexError(
+                f"{len(absences)} absences for WP{self.wahlperiode} exceed one request"
+            )
+        result = BatchResult("mandate absences")
+        result.record(
+            self.loader.post(
+                "mandate-absences", {"wahlperiode": self.wahlperiode, "absences": absences}
             )
         )
         stage.result = result
@@ -2087,6 +2117,31 @@ def refresh_government_offices(
     return report
 
 
+def refresh_mandate_absences(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Replay `mandate_absences.json` for one period without a full sync.
+
+    What an operator runs after editing the file. Needs only the Stammdaten
+    download (to resolve ids); DIP is not touched. Ranks change only at the
+    next finalise — run `scores` afterwards.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run)
+    report = RunReport(wahlperiode, "absences")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is not None and run.resolver.roster():
+            _guard(report, "mandate-absences", lambda: run.load_mandate_absences(report))
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
 def backfill_signer_counts(
     wahlperiode: int,
     *,
@@ -2606,6 +2661,7 @@ def _run_stages(run: Pipeline, report: RunReport, *, since: str | None, incremen
     _guard(report, "enrichment", lambda: run.load_enrichment(report, full=not incremental))
     _guard(report, "committees", lambda: run.load_committees(report))
     _guard(report, "government-offices", lambda: run.load_government_offices(report))
+    _guard(report, "mandate-absences", lambda: run.load_mandate_absences(report))
     # Beside the committee seats rather than after the motions, because it is
     # the other half of the committee picture — and deliberately *not* folded
     # into that stage: a referral names no member, so it is a different claim.

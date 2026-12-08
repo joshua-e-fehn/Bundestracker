@@ -328,6 +328,10 @@ export const areaScores = v.object({
   /** Every day in office in the window was statutory leave, with no backbench
    * stretch: not scored, not ranked, not a zero (ENG-370). Absent otherwise. */
   excused: v.optional(v.boolean()),
+  /** A documented absence (`mandateAbsences`) overlaps the window: the
+   * percentiles stand, but the member is outside the reference and has no
+   * exact rank — the short-tenure treatment. Absent otherwise. */
+  absent: v.optional(v.boolean()),
 })
 
 /**
@@ -1308,6 +1312,50 @@ export const governmentOfficeInput = {
   source: v.string(),
 }
 
+/** Why a documented absence happened. Parental leave published on the vote
+ * sheets stays derived from them (`isStatutoryLeave`); this category is for a
+ * leave the sheets do not carry. */
+export const absenceReasonCategory = v.union(
+  v.literal("health"),
+  v.literal("parental_leave"),
+  v.literal("other"),
+)
+
+/**
+ * A documented absence from the mandate: one MP, one period, one dated span,
+ * with a required reason and a required public source.
+ *
+ * Built by the pipeline from a checked-in, reviewed override file
+ * (pipeline/src/bundestrack/pipeline/mandate_absences.json), the pattern of
+ * `governmentOfficeInput`: every entry is a claim about a real person's
+ * health or family, so it is made in a reviewed file with a source, never
+ * inferred from attendance. The natural key is
+ * `(mpInternalId, wahlperiode, startDate)`.
+ */
+export const mandateAbsenceInput = {
+  mpInternalId: v.string(),
+  wahlperiode: v.number(),
+  reasonCategory: absenceReasonCategory,
+  /** `full`: the mandate is not exercised at all ("Mandat ruht"). `partial`:
+   * the member attends only in part, e.g. during treatment. */
+  extent: v.union(v.literal("full"), v.literal("partial")),
+  /** ISO `YYYY-MM-DD`, first day of the absence. */
+  startDate: v.string(),
+  /** ISO `YYYY-MM-DD`, last day (inclusive), or null while it lasts. */
+  endDate: v.union(v.null(), v.string()),
+  /** The reason rests on the member's own statement only ("nach eigener
+   * Angabe"). */
+  selfReported: v.boolean(),
+  /** The short reason, in each language, as the source states it. */
+  reasonDe: v.string(),
+  reasonEn: v.string(),
+  sourceUrl: v.string(),
+  sourcePublisher: v.string(),
+  sourceTitle: v.string(),
+  /** ISO `YYYY-MM-DD`, the source's publication date. */
+  sourceDate: v.string(),
+}
+
 /**
  * Computed scores, one row per (MP, Wahlperiode, month).
  *
@@ -1642,6 +1690,10 @@ const schema = defineSchema({
     ]),
 
   governmentOffices: defineTable({ ...governmentOfficeInput, createdAt: v.number() })
+    .index("by_wahlperiode", ["wahlperiode"])
+    .index("by_mpInternalId_and_wahlperiode", ["mpInternalId", "wahlperiode"]),
+
+  mandateAbsences: defineTable({ ...mandateAbsenceInput, createdAt: v.number() })
     .index("by_wahlperiode", ["wahlperiode"])
     .index("by_mpInternalId_and_wahlperiode", ["mpInternalId", "wahlperiode"]),
 
