@@ -24,9 +24,10 @@ import { cn } from "@/lib/utils"
  * this page exists at all when the caveats are already beside every figure.
  *
  * A client component because it is entirely translated and the language toggle
- * is client state (lib/i18n.ts). It subscribes to nothing: the area list is
- * built from `SCORE_AREAS` and `DEFAULT_WEIGHTS`, so the page cannot disagree
- * with the scoring it describes.
+ * is client state (lib/i18n.ts). It subscribes to nothing itself: the area list
+ * is built from `SCORE_AREAS` and `DEFAULT_WEIGHTS`, so the page cannot
+ * disagree with the scoring it describes, and the one live figure — r_f per
+ * Fraktion — arrives as the `reliability` slot.
  *
  * ## Reused strings, not restated ones
  *
@@ -259,7 +260,7 @@ function Contents() {
 
 // --- 1. what is counted ---------------------------------------------------
 
-function WhatIsCounted() {
+function WhatIsCounted({ reliability }: { reliability?: React.ReactNode }) {
   const { t, locale } = useLocale()
   const weightSum = SCORE_AREAS.reduce((sum, area) => sum + DEFAULT_WEIGHTS[area], 0)
 
@@ -304,6 +305,7 @@ function WhatIsCounted() {
       <div className="flex flex-col gap-2">
         <h3 className="font-medium text-base">{t("about.tracks.reliability.title")}</h3>
         <Prose>{t("about.tracks.reliability.body")}</Prose>
+        {reliability}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -732,7 +734,13 @@ function Privacy() {
 
 // --- the page --------------------------------------------------------------
 
-export function AboutPage() {
+/**
+ * The page. `reliability` is the live r_f table (`ScoreReliability`), passed in
+ * by app/about/page.tsx rather than rendered here so this body stays a pure
+ * render with no Convex subscription — what components/about-page.test.ts
+ * relies on.
+ */
+export function AboutPage({ reliability }: { reliability?: React.ReactNode } = {}) {
   const { t } = useLocale()
 
   return (
@@ -746,7 +754,7 @@ export function AboutPage() {
 
       <Contents />
 
-      <WhatIsCounted />
+      <WhatIsCounted reliability={reliability} />
       <WhatItMisses />
       <DataSources />
       <Coverage />

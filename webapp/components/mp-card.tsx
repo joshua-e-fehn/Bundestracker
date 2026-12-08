@@ -8,10 +8,12 @@ import { MPPhoto } from "@/components/mp-photo"
 import { PartyBadge } from "@/components/party-badge"
 import { useLocale } from "@/components/providers/locale-provider"
 import { useMPHref } from "@/components/providers/period-provider"
+import { OfficeBadge } from "@/components/score-breakdown"
 import { Card } from "@/components/ui/card"
 import { api } from "@/convex/_generated/api"
 import { formatScore, initials } from "@/lib/format"
 import { HEATMAP_RAMP } from "@/lib/heatmap"
+import type { OfficeMark } from "@/lib/scoring"
 import { cn } from "@/lib/utils"
 
 /**
@@ -162,6 +164,7 @@ export function MPCard({
   dissent,
   electionMethod,
   rank,
+  office,
   showHeatmap = false,
   className,
 }: {
@@ -207,6 +210,9 @@ export function MPCard({
   electionMethod?: string | null
   /** Position in a ranked list, if this card is in one. */
   rank?: number
+  /** Government office or Präsidium seat during the period (ENG-369), where
+   * the list carries it — badged, never on a least-active board. */
+  office?: OfficeMark
   /** Fetches this MP's recent activity. One query per card — fine for a handful,
    * not for a roster. */
   showHeatmap?: boolean
@@ -287,6 +293,7 @@ export function MPCard({
               compact
               className="shrink-0"
             />
+            <OfficeBadge office={office ?? null} locale={locale} />
           </div>
         </div>
 

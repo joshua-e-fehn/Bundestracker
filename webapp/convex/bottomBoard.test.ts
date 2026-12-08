@@ -197,7 +197,7 @@ describe("/rankings' ascending reads", () => {
     expect(result.total).toBe(10)
   })
 
-  test("the per-month board keeps late joiners — it divides by tenure — but not unresolved or departed ones", async () => {
+  test("the per-month board keeps late joiners — every area is a per-month rate — but not unresolved or departed ones", async () => {
     const { ctx } = recordingCtx({ mps, activityScores: scores })
     const handler = handlerOf<Omit<MetricArgs, "metric">, BoardResult>(getNormalisedRankings)
     const result = await handler(ctx, { wahlperiode: 21, month: null, direction: "asc" })
@@ -212,5 +212,62 @@ describe("/rankings' ascending reads", () => {
     expect(ids).not.toContain("knodel")
     expect(ids).not.toContain("muetzenich")
     expect(result.withheld).toBe(3)
+  })
+})
+
+describe("office holders and the Präsidium (ENG-369)", () => {
+  // Klöckner presides; Scholz holds a government office. Both are scored
+  // against the backbench reference like everyone else and badged.
+  const withOffices = scores.map((row) =>
+    row.mpInternalId === "kloeckner" || row.mpInternalId === "scholz"
+      ? {
+          ...row,
+          totalScore: 1,
+          areaScores: {
+            areas: [],
+            initiatives: null,
+            office: row.mpInternalId === "scholz" ? "government" : "praesidium",
+            inReference: false,
+            rank: null,
+            rankedCount: 10,
+            provisional: false,
+          },
+        }
+      : row,
+  )
+
+  test("never reach the bottom of the metric board, and are counted as withheld", async () => {
+    const { ctx } = recordingCtx({ mps, activityScores: withOffices })
+    const handler = handlerOf<MetricArgs, BoardResult>(getMetricRankings)
+    const bottom = await handler(ctx, {
+      wahlperiode: 21,
+      month: null,
+      metric: "totalScore",
+      direction: "asc",
+    })
+    const ids = bottom.rows.map((row) => row.mpInternalId)
+    expect(ids).not.toContain("scholz")
+    expect(ids).not.toContain("kloeckner")
+  })
+
+  test("stay on the top end, where their badge is shown", async () => {
+    const { ctx } = recordingCtx({ mps, activityScores: withOffices })
+    const handler = handlerOf<MetricArgs, BoardResult>(getMetricRankings)
+    const top = await handler(ctx, { wahlperiode: 21, month: null, metric: "totalScore" })
+    expect(top.rows.map((row) => row.mpInternalId)).toContain("scholz")
+  })
+
+  test("never reach the home page's least-active cards", async () => {
+    const { ctx } = recordingCtx({ mps, activityScores: withOffices, dissentTallies: [] })
+    const rows = await rankings(ctx, {
+      wahlperiode: 21,
+      month: null,
+      limit: 10,
+      direction: "asc",
+      requireFullDataBasis: true,
+    })
+    const ids = rows.map((row) => row.mpInternalId)
+    expect(ids).not.toContain("scholz")
+    expect(ids).not.toContain("kloeckner")
   })
 })

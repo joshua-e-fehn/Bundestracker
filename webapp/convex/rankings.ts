@@ -408,7 +408,12 @@ export const getMetricRankings = query({
 // --- activity per month in office -----------------------------------------
 
 /**
- * The tenth board: activity score divided by time in office.
+ * The tenth board: activity per month in office.
+ *
+ * ⚠ Since ENG-368 the activity score is itself built from per-month rates, so
+ * `scorePerMonth` is the stored score; what remains of this board is its
+ * tenure floor — a mandate shorter than `MIN_TENURE_DAYS` is not ranked — and
+ * the days-in-office column beside each score.
  *
  * ## Why this is not `getMetricRankings` with another metric
  *
@@ -503,13 +508,16 @@ export const getNormalisedRankings = query({
     const rows = []
     let unrankable = 0
     for (const { score, mp } of joined) {
-      const perMonth = normalisedScore(score.totalScore, mp.datesInOffice, asOf)
+      // Since ENG-368 every area of the score is already a rate per month in
+      // office, so the score *is* the per-month figure: dividing it by tenure
+      // again would penalise long service. The board keeps its tenure floor
+      // and its denominator column, which still decide who can be ranked.
       const days = tenureDays(mp.datesInOffice, asOf)
-      if (perMonth === null || days === null) {
+      if (normalisedScore(score.totalScore, mp.datesInOffice, asOf) === null || days === null) {
         unrankable++
         continue
       }
-      rows.push({ ...toRow(score, mp), scorePerMonth: perMonth, tenureDays: days })
+      rows.push({ ...toRow(score, mp), scorePerMonth: score.totalScore, tenureDays: days })
     }
 
     const ordered = ranked(

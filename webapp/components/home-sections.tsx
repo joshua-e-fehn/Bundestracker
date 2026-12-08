@@ -272,6 +272,7 @@ function ActivityBoard({
               dissent={entry.dissent}
               // Likewise joined onto the row, not queried per card.
               electionMethod={entry.electionMethod}
+              office={entry.areaScores?.office ?? null}
               // No rank number on the ascending board. `getRankings` numbers
               // its slice from 1 in both directions, so a "1" here would read
               // as "the least active member in the Bundestag" — a claim about

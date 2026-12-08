@@ -256,7 +256,7 @@ const de = {
     "Aktivitätswert der Wahlperiode (0–100) mit den Standardgewichten — exakte Plätze, die sich bei nah beieinanderliegenden Werten im Rahmen der Messunsicherheit unterscheiden.",
   "rankings.board.normalised": "Aktivität je Monat im Amt",
   "rankings.board.normalised.desc":
-    "Aktivitätswert geteilt durch die Zeit im Amt. Wer im Lauf der Wahlperiode nachgerückt ist, wird hier nicht mehr an Kolleginnen und Kollegen mit doppelt so langer Amtszeit gemessen.",
+    "Der Aktivitätswert misst jede Tätigkeit je Monat im Amt. Diese Liste zeigt ihn neben der Amtszeit; Mandate mit weniger als einem Monat im Amt werden nicht eingeordnet.",
   "rankings.board.speeches": "Meiste Reden",
   "rankings.board.speeches.desc":
     "Redebeiträge im Plenum. Die Wortzahl steht daneben — sie ist der Wert, den die Bewertung nutzt.",
@@ -292,7 +292,7 @@ const de = {
   "rankings.column.bills": "Gesetzentwürfe",
   "rankings.column.change": "Veränderung",
   "rankings.column.previous": "Vormonat",
-  "rankings.column.perMonth": "Wert je Monat",
+  "rankings.column.perMonth": "Aktivitätswert",
   "rankings.column.tenureDays": "Tage im Amt",
 
   "rankings.filter.fraktion": "Fraktion",
@@ -330,7 +330,7 @@ const de = {
   // time rather than parliamentary exposure. Over a whole period the two are
   // close; over one month they are not.
   "rankings.caveat.normalised":
-    "Geteilt wird durch die Kalenderzeit im Amt, nicht durch Sitzungswochen — der Sitzungskalender ist nirgends maschinenlesbar veröffentlicht. Über eine ganze Wahlperiode liegen beide nah beieinander, für einzelne Monate nicht.",
+    "Monate im Amt zählen nach Kalenderzeit, nicht nach Sitzungswochen — der Sitzungskalender ist nirgends maschinenlesbar veröffentlicht. Über eine ganze Wahlperiode liegen beide nah beieinander, für einzelne Monate nicht.",
   "rankings.normalisedUnrankable":
     "{count} Mandat(e) ohne Wertung: keine erfasste Mandatszeit oder weniger als 30 Tage im Amt. Ein zu kurzer Zeitraum ergibt keine belastbare Quote — deshalb erscheinen sie hier nicht statt mit dem Wert null.",
   "rankings.bottomWithheld":
@@ -1890,6 +1890,7 @@ const de = {
   "about.tracks.reliability.body":
     "Für jede Fraktion wird gemessen, wie gut sich die Initiativen ihrer Mitglieder in ungeraden und geraden Kalendermonaten decken (Split-Half-Zuverlässigkeit r). Bei r unter 0,8 gilt der Bereich als „geschätzt“: Der Wert besteht dann zu r aus dem eigenen Perzentil und zum Rest aus einer Schätzung aus den anderen drei Bereichen. Es gibt keine Schwelle und keine Koalitionsliste — eine Fraktion, deren Mitglieder kaum eigene Initiativen einreichen, erhält aus ihren eigenen Daten ein niedriges r.",
   "about.tracks.reliability.column": "Zuverlässigkeit r",
+  "about.tracks.column.fraktion": "Fraktion",
   "about.tracks.reliability.none":
     "Für diese Wahlperiode wurde noch keine Zuverlässigkeit berechnet.",
   "about.tracks.reliability.reference": "Vergleichsfeld: {count} Abgeordnete.",
@@ -2617,7 +2618,7 @@ const en: Dictionary = {
     "Activity score for the electoral period (0–100) under the default weights — exact ranks, which differ within measurement noise where values are close.",
   "rankings.board.normalised": "Activity per month in office",
   "rankings.board.normalised.desc":
-    "Activity score divided by time in office. A member who took their seat part-way through the electoral period is no longer measured against colleagues with twice the exposure.",
+    "The activity score measures every activity per month in office. This board shows it beside time in office; mandates with less than a month in office are not ranked.",
   "rankings.board.speeches": "Most speeches",
   "rankings.board.speeches.desc":
     "Plenary speech segments. The word count sits alongside — that is the figure scoring uses.",
@@ -2652,7 +2653,7 @@ const en: Dictionary = {
   "rankings.column.bills": "Bills",
   "rankings.column.change": "Change",
   "rankings.column.previous": "Previous month",
-  "rankings.column.perMonth": "Score per month",
+  "rankings.column.perMonth": "Activity score",
   "rankings.column.tenureDays": "Days in office",
 
   "rankings.filter.fraktion": "Parliamentary group",
@@ -2682,7 +2683,7 @@ const en: Dictionary = {
   "rankings.caveat.rising":
     "A comparison of two calendar months. A month without a sitting week reads low without anyone having done less.",
   "rankings.caveat.normalised":
-    "The divisor is calendar time in office, not sitting weeks — the sitting calendar is published nowhere in machine-readable form. Across a whole electoral period the two are close; for a single month they are not.",
+    "Months in office are counted in calendar time, not sitting weeks — the sitting calendar is published nowhere in machine-readable form. Across a whole electoral period the two are close; for a single month they are not.",
   "rankings.normalisedUnrankable":
     "{count} mandate(s) not ranked: no recorded time in office, or less than 30 days served. Too short a span yields no dependable rate — so they are absent here rather than shown as zero.",
   "rankings.bottomWithheld":
@@ -3675,6 +3676,7 @@ const en: Dictionary = {
   "about.tracks.reliability.body":
     "For each parliamentary group we measure how well its members' initiatives in odd and even calendar months agree (split-half reliability r). Below r = 0.8 the area counts as “estimated”: the value then consists of r parts the MP's own percentile and the rest an estimate from the other three areas. There is no threshold and no coalition list — a group whose members file few initiatives of their own gets a low r from its own data.",
   "about.tracks.reliability.column": "Reliability r",
+  "about.tracks.column.fraktion": "Parliamentary group",
   "about.tracks.reliability.none":
     "No reliability has been computed for this electoral period yet.",
   "about.tracks.reliability.reference": "Comparison group: {count} MPs.",

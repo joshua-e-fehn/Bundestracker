@@ -684,6 +684,21 @@ async function main() {
   }
   console.log("  scores")
 
+  // The percentile score (ENG-368) is derived, not posted: phase 1 re-reads
+  // the seeded records into each row's area inputs, phase 2 ranks the period.
+  // The totals posted above are placeholders this replaces.
+  let cursor: string | null = null
+  for (;;) {
+    const slice = (await post("scores/recompute", { wahlperiode: WP, month: null, cursor })) as {
+      nextCursor: string | null
+      hasMore: boolean
+    }
+    if (!slice.hasMore || slice.nextCursor === null) break
+    cursor = slice.nextCursor
+  }
+  await post("scores/finalise", { wahlperiode: WP, month: null })
+  console.log("  scores finalised")
+
   // Last, because the arc is *derived* from the roster rather than posted — the
   // same `seating/generate` route the Python pipeline calls, so seeding
   // exercises it rather than reaching past it. Running it before the roster
