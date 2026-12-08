@@ -37,6 +37,10 @@ A JSON file beside the pipeline, holding three things:
   current period fresh, and the chamber a reader is actually looking at went
   unenriched. See `contact_key`.
 
+- **Which ingested protocols were provisional** — a *vorläufige* XML lacks its
+  annexes (ENG-365), so the sync re-asks DIP about each one until the final
+  version replaces it. See `provisional_protocols`.
+
 A file rather than a Convex table on purpose: it is operational state about
 *fetching*, not data about parliament, and the sync must be able to decide what
 to fetch before it can reach a deployment. Losing it costs a wider window, not
@@ -130,6 +134,17 @@ FUTURE_TIMESTAMP_WARNING = timedelta(days=1)
 CONTACT_TTL = timedelta(days=30)
 
 
+class ProvisionalProtocol(BaseModel):
+    """One ingested protocol whose XML was still the provisional version."""
+
+    wahlperiode: int
+    #: `21/14` — for the report, so a reader sees which sitting is waiting.
+    dokumentnummer: str
+    #: The date the protocol's closing line promised the final version for, ISO
+    #: 8601, or None when the line could not be read.
+    final_expected: str | None = None
+
+
 class SyncState(BaseModel):
     """Everything a run inherits from the one before it."""
 
@@ -143,6 +158,14 @@ class SyncState(BaseModel):
     #: on every Bundestag protocol (§5.1), and the MD5 of the XML — so this is
     #: what lets a sync skip re-downloading ~1.2 MB per unchanged sitting.
     protocol_hashes: dict[str, str] = Field(default_factory=dict)
+    #: DIP protocol id → the provisional protocol ingested under it (ENG-365).
+    #: A *vorläufige* XML is published before its annexes are complete — 21/40's
+    #: has 4 where the final PDF has 18 — and its closing line promises the final
+    #: version for a date. Its record is re-read every sync, by id, and the
+    #: entry is dropped once an ingest parses a final version. Kept beside
+    #: `protocol_hashes` rather than replacing any of it: whether the final
+    #: version has arrived is still decided by the hash.
+    provisional_protocols: dict[str, ProvisionalProtocol] = Field(default_factory=dict)
     #: Ballots already ingested, per Wahlperiode, as `wp/sitzung/abstimmung`.
     #: The named-vote listing ignores every date parameter tried in research
     #: (§4.1), so an incremental run cannot ask the server for new ballots — it
@@ -399,6 +422,32 @@ class SyncState(BaseModel):
         time instead of skipping it forever.
         """
         self.protocol_hashes[protocol_id] = xml_hash
+
+    # -- provisional protocols (ENG-365) -----------------------------------
+
+    def provisional_ids(self, wahlperiode: int) -> list[str]:
+        """The DIP ids of this period's protocols still awaiting a final XML."""
+        return sorted(
+            protocol_id
+            for protocol_id, entry in self.provisional_protocols.items()
+            if entry.wahlperiode == wahlperiode
+        )
+
+    def record_provisional(
+        self,
+        protocol_id: str,
+        *,
+        wahlperiode: int,
+        dokumentnummer: str,
+        final_expected: str | None,
+    ) -> None:
+        self.provisional_protocols[protocol_id] = ProvisionalProtocol(
+            wahlperiode=wahlperiode, dokumentnummer=dokumentnummer, final_expected=final_expected
+        )
+
+    def settle_provisional(self, protocol_id: str) -> bool:
+        """Forget a protocol whose final version has been ingested. True if it was waiting."""
+        return self.provisional_protocols.pop(protocol_id, None) is not None
 
     # -- contact freshness -------------------------------------------------
 

@@ -2694,6 +2694,152 @@ def test_the_loader_refuses_to_prune_a_sitting_to_nothing() -> None:
         loader.prune_sitting_speeches(21, 108, [])
 
 
+# -- provisional protocols and forced re-ingest (ENG-365, ENG-362) -------
+
+
+class ProvisionalProtocols(StubClient):
+    """The XML server, answering with the provisional 21/14 excerpt or the
+    final 21/90 one — every speaker re-pointed at the roster's one MP."""
+
+    def __init__(self, provisional: bool) -> None:
+        self.fetched: list[str] = []
+        self.provisional = provisional
+
+    def fetch(self, url: str):
+        from bundestrack.api.protocols import ProtocolClient
+
+        self.fetched.append(url)
+        name = "21014_provisional_excerpt.xml" if self.provisional else "21090_excerpt.xml"
+        protocol = ProtocolClient.parse(fixture_bytes("protocols", name))
+        for speech in protocol.speeches:
+            speech.speaker = speech.speaker.model_copy(update={"id": "11004011"})
+        return protocol
+
+
+class ProvisionalDIP(ProtocolDIP):
+    """A protocol index plus `get_plenarprotokoll` by id, which the provisional
+    re-check uses — DIP does not always restamp `aktualisiert` when the final
+    XML replaces a provisional one, so the window alone cannot be trusted."""
+
+    def __init__(self, protocols, by_id=None) -> None:
+        super().__init__(protocols)
+        self.by_id = by_id or {}
+        self.looked_up: list[str] = []
+
+    def get_plenarprotokoll(self, protokoll_id: str):
+        self.looked_up.append(protokoll_id)
+        return self.by_id[protokoll_id]
+
+
+def test_a_provisional_protocol_is_recorded_in_sync_state(tmp_path) -> None:
+    dip = ProvisionalDIP([protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="prov")])
+    pipeline, _, report = speech_pipeline(
+        tmp_path, dip, SyncState(), ProvisionalProtocols(provisional=True)
+    )
+
+    pipeline.load_speeches(report, since=None)
+
+    assert pipeline.state.provisional_ids(21) == ["5806"]
+    entry = pipeline.state.provisional_protocols["5806"]
+    assert entry.final_expected == "2025-07-01"
+    assert entry.dokumentnummer == "21/90"
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert any("1 provisional protocols awaiting" in note for note in stage.notes)
+
+
+def test_provisional_state_survives_a_save_and_load(tmp_path) -> None:
+    state = SyncState()
+    state.record_provisional(
+        "5806", wahlperiode=21, dokumentnummer="21/14", final_expected="2025-07-01"
+    )
+    path = tmp_path / "state.json"
+
+    save_state(path, state)
+
+    assert load_state(path).provisional_ids(21) == ["5806"]
+    assert load_state(path).provisional_ids(20) == []
+
+
+def test_a_provisional_protocol_outside_the_window_is_rechecked_by_id(tmp_path) -> None:
+    """The window lists nothing, but the provisional sitting is re-read by id;
+    its hash moved, so the final XML is fetched, written, and the wait ends."""
+    final = protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="final")
+    dip = ProvisionalDIP([], by_id={"5806": final})
+    state = SyncState()
+    state.record_protocol_hash("5806", "prov")
+    state.record_provisional(
+        "5806", wahlperiode=21, dokumentnummer="21/90", final_expected="2025-07-01"
+    )
+    pipeline, loader, report = speech_pipeline(
+        tmp_path, dip, state, ProvisionalProtocols(provisional=False)
+    )
+
+    pipeline.load_speeches(report, since=None)
+
+    assert dip.looked_up == ["5806"]
+    assert pipeline.protocols.fetched, "the final XML is downloaded"
+    assert loader.posted("speeches") and loader.posted("speeches/prune-sitting")
+    assert pipeline.state.provisional_ids(21) == []
+    assert pipeline.state.protocol_hash("5806") == "final"
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert any("final protocol replaced the provisional one" in n for n in stage.notes)
+
+
+def test_an_unchanged_provisional_protocol_costs_one_metadata_request(tmp_path) -> None:
+    dip = ProvisionalDIP(
+        [], by_id={"5806": protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="prov")}
+    )
+    state = SyncState()
+    state.record_protocol_hash("5806", "prov")
+    state.record_provisional("5806", wahlperiode=21, dokumentnummer="21/90", final_expected=None)
+    pipeline, loader, report = speech_pipeline(
+        tmp_path, dip, state, ProvisionalProtocols(provisional=True)
+    )
+
+    pipeline.load_speeches(report, since=None)
+
+    assert dip.looked_up == ["5806"]
+    assert pipeline.protocols.fetched == []
+    assert "speeches" not in loader.paths
+    assert pipeline.state.provisional_ids(21) == ["5806"], "still waiting"
+
+
+def test_a_provisional_protocol_the_window_already_listed_is_not_looked_up_again(
+    tmp_path,
+) -> None:
+    meta = protocol_meta("2025-07-08T17:44:10+02:00", xml_hash="prov")
+    dip = ProvisionalDIP([meta], by_id={"5806": meta})
+    state = SyncState()
+    state.record_protocol_hash("5806", "prov")
+    state.record_provisional("5806", wahlperiode=21, dokumentnummer="21/90", final_expected=None)
+    pipeline, _, report = speech_pipeline(tmp_path, dip, state)
+
+    pipeline.load_speeches(report, since=None)
+
+    assert dip.looked_up == []
+
+
+def test_force_re_ingests_an_unchanged_protocol_and_replaces_its_sitting(tmp_path) -> None:
+    """A parser change (ENG-362) adds rows to XML whose hash never moved. The
+    forced pass re-fetches it anyway, and prunes the sitting to the new parse
+    so the renumbered `speechIndex` leaves no stale row — without calling an
+    unchanged hash a revision."""
+    dip = ProtocolDIP([protocol_meta("2026-12-02T10:26:47+01:00", xml_hash="same")])
+    state = SyncState()
+    state.record_protocol_hash("5806", "same")
+    pipeline, loader, report = speech_pipeline(tmp_path, dip, state)
+
+    pipeline.load_speeches(report, since=None, force=True)
+
+    assert pipeline.protocols.fetched
+    (upserted,) = loader.posted("speeches")
+    (prune,) = loader.posted("speeches/prune-sitting")
+    assert len(prune["keep"]) == len(upserted["speeches"])
+    assert all("segmentKind" in row and "zuProtokoll" in row for row in upserted["speeches"])
+    (stage,) = [s for s in report.stages if s.name == "speeches"]
+    assert not any("revised" in note for note in stage.notes)
+
+
 # -- core vs optional (ENG-306) -------------------------------------------
 
 
