@@ -22,6 +22,7 @@ from bundestrack.api.protocols import (
     normalise_text,
     protocol_xml_url,
 )
+from bundestrack.models.speeches import SegmentKind
 from tests.conftest import fixture_bytes
 
 
@@ -177,6 +178,154 @@ def test_the_speaker_id_is_a_stammdaten_id_not_a_dip_one(protocol) -> None:
     # Bilger's `<MDB><ID>`. This is what makes speeches joinable without names.
     bilger = next(s for s in protocol.speeches if s.speaker.nachname == "Bilger")
     assert bilger.speaker.id == "11004011"
+
+
+# --- question time outside <rede> (ENG-362) --------------------------------
+
+
+@pytest.fixture(scope="module")
+def fragestunde():
+    """A real excerpt of 21/85: the chancellor's debate speech, the first
+    ministry of the Fragestunde (Gesundheit, PStS Tino Sorge answering), and the
+    next debate's first speech. The Fragestunde turns are `<p klasse="redner">`
+    paragraphs directly under `<tagesordnungspunkt>`, outside any `<rede>`."""
+    return ProtocolClient.parse(fixture_bytes("protocols", "21085_fragestunde_excerpt.xml"))
+
+
+def test_fragestunde_turns_outside_any_rede_are_parsed(fragestunde) -> None:
+    """The bug ENG-362 names: walking `root.iter("rede")` alone found 2 of
+    these 20 segments. On the full 21/85 this parse adds 64 turns and 6 266
+    words; Tino Sorge spoke 3 498 of them, against 177 recorded for his whole
+    term before the fix."""
+    kinds = [s.kind for s in fragestunde.speeches]
+    assert kinds.count(SegmentKind.REDE) == 2
+    assert kinds.count(SegmentKind.FRAGESTUNDE) == 18
+    question_time = [s for s in fragestunde.speeches if s.kind is SegmentKind.FRAGESTUNDE]
+    assert all(s.rede_id is None for s in question_time), "there is no <rede> to name"
+    assert {s.topic for s in question_time} == {"Tagesordnungspunkt 2"}
+
+
+def test_fragestunde_turns_are_attributed_by_stammdaten_id(fragestunde) -> None:
+    words: dict[str, int] = {}
+    for s in fragestunde.speeches:
+        if s.kind is SegmentKind.FRAGESTUNDE:
+            words[s.speaker.id] = words.get(s.speaker.id, 0) + s.word_count
+
+    sorge = next(s for s in fragestunde.speeches if s.speaker.id == "11004409")
+    assert sorge.speaker.full_name == "Tino Sorge"
+    assert sorge.speaker.rolle and "Staatssekretär" in sorge.speaker.rolle
+    # The answering PStS and each asking MP keep their own words.
+    assert words["11004409"] == 1286
+    assert words["11005248"] == 273  # Johannes Wagner, question and follow-up
+    assert words["11005145"] == 150  # Zoe Mayer
+
+
+def test_the_chair_is_cut_out_of_fragestunde_turns_too(fragestunde) -> None:
+    """The chair's `<name>` lines sit between every question and answer; the
+    same rule as inside `<rede>` keeps their words from being credited to
+    whoever spoke last."""
+    chair_lines = [
+        "Herr Kollege Wagner, würden Sie bitte aufstehen",
+        "Ihre zweite Nachfrage, Herr Wagner",
+        "Herr Staatssekretär, Sie haben das Wort",
+    ]
+    for segment in fragestunde.speeches:
+        for line in chair_lines:
+            assert line not in segment.text
+
+
+def test_the_written_question_is_not_a_spoken_turn(fragestunde) -> None:
+    """The printed question (`klasse="p"`) is the Drucksache text the chair
+    reads into the record, not the MP's speech, and precedes any speaker."""
+    assert not any(s.text.startswith("Welche konkreten Maßnahmen") for s in fragestunde.speeches)
+
+
+def test_segments_are_numbered_across_both_kinds_in_document_order(fragestunde) -> None:
+    assert [s.speech_index for s in fragestunde.speeches] == list(range(len(fragestunde.speeches)))
+    assert fragestunde.speeches[0].speaker.nachname == "Merz"
+    assert fragestunde.speeches[-1].speaker.nachname == "Linnemann"
+
+
+def test_a_speaker_is_not_carried_from_outside_a_rede_into_one() -> None:
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <dbtplenarprotokoll wahlperiode="21" sitzung-nr="85" sitzung-datum="24.06.2026">
+      <sitzungsverlauf><tagesordnungspunkt top-id="Tagesordnungspunkt 9">
+        <p klasse="T_fett">Aktuelle Stunde</p>
+        <p klasse="redner"><redner id="11000001"><name><vorname>A</vorname>
+          <nachname>Outside</nachname></name></redner>A Outside:</p>
+        <p klasse="J_1">Eine Erwiderung.</p>
+        <rede id="ID218500900"><p klasse="J_1">Orphan text with no speaker.</p></rede>
+        <p klasse="J">Text after the rede with no speaker header.</p>
+      </tagesordnungspunkt></sitzungsverlauf>
+    </dbtplenarprotokoll>"""
+
+    parsed = ProtocolClient.parse(xml)
+
+    (only,) = parsed.speeches
+    assert only.speaker.id == "11000001"
+    assert only.text == "Eine Erwiderung."
+    assert only.kind is SegmentKind.OTHER, "outside <rede>, but not question time"
+
+
+def test_a_debate_about_the_fragestunde_is_not_question_time() -> None:
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <dbtplenarprotokoll wahlperiode="20" sitzung-nr="1" sitzung-datum="01.01.2022">
+      <sitzungsverlauf><tagesordnungspunkt top-id="Tagesordnungspunkt 3">
+        <p klasse="T_fett">hier: Abschaffung der Fragestunde</p>
+        <p klasse="redner"><redner id="11000002"><name><nachname>B</nachname></name></redner>B:</p>
+        <p klasse="J_1">Wort.</p>
+      </tagesordnungspunkt></sitzungsverlauf>
+    </dbtplenarprotokoll>"""
+
+    (segment,) = ProtocolClient.parse(xml).speeches
+    assert segment.kind is SegmentKind.OTHER
+
+
+# --- annex speeches and provisional protocols (ENG-364, ENG-365) ----------
+
+
+@pytest.fixture(scope="module")
+def provisional():
+    """A real excerpt of the *vorläufige* XML of 21/14: the last agenda item,
+    whose final paragraph is the provisional marker, and its one zu-Protokoll
+    annex."""
+    return ProtocolClient.parse(fixture_bytes("protocols", "21014_provisional_excerpt.xml"))
+
+
+def test_a_provisional_protocol_is_recognised_with_its_promised_date(provisional) -> None:
+    """ "Der gesamte und damit endgültige Stenografische Bericht der 14. Sitzung
+    wird am 1. Juli 2025 veröffentlicht." — on 34 of 566 WP19–21 XMLs."""
+    assert provisional.provisional is True
+    assert provisional.final_expected == dt.date(2025, 7, 1)
+
+
+def test_a_final_protocol_is_not_provisional(protocol, fragestunde) -> None:
+    assert protocol.provisional is False
+    assert fragestunde.provisional is False
+    assert protocol.final_expected is None
+
+
+def test_the_wp19_spelling_of_the_marker_is_recognised() -> None:
+    # 19/55 prints a soft hyphen and no space after the sitting number.
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <dbtplenarprotokoll wahlperiode="19" sitzung-nr="55" sitzung-datum="11.10.2018">
+      <sitzungsverlauf><tagesordnungspunkt top-id="Tagesordnungspunkt 1">
+        <p klasse="T_Beratung">(Der gesamte und damit endgültige Stenografische Bericht der
+        55.Sitzung wird am 16.Oktober 2018 \u00adveröffentlicht.)</p>
+      </tagesordnungspunkt></sitzungsverlauf>
+    </dbtplenarprotokoll>"""
+
+    parsed = ProtocolClient.parse(xml)
+    assert parsed.provisional
+    assert parsed.final_expected == dt.date(2018, 10, 16)
+
+
+def test_an_annex_speech_is_zu_protokoll_and_a_delivered_one_is_not(provisional) -> None:
+    delivered, written = provisional.speeches
+    assert (delivered.speaker.nachname, delivered.zu_protokoll) == ("Donth", False)
+    assert (written.speaker.nachname, written.zu_protokoll) == ("Hostert", True)
+    assert written.kind is SegmentKind.REDE
+    assert written.speech_index == 1, "annex speeches follow the agenda in the numbering"
 
 
 # --- roll-call name lists --------------------------------------------------

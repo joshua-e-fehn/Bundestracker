@@ -28,6 +28,7 @@ from __future__ import annotations
 # `datetime.date` is imported qualified because `Protocol` has a field *named*
 # `date`, which would otherwise shadow the type in its own annotation namespace.
 import datetime as dt
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +43,28 @@ SPEECH_PARAGRAPH_CLASSES = frozenset({"J", "J_1", "O", "Z", "J_Abstand"})
 #: The speaker-header paragraph class. Every occurrence re-attributes the
 #: segment — this is the multi-speaker fix (§5.2).
 SPEAKER_PARAGRAPH_CLASS = "redner"
+
+
+class SegmentKind(StrEnum):
+    """Where in the protocol a segment sits — the `speeches.segmentKind` column.
+
+    Structural first, because that is what the XML states without inference:
+    a turn either sits inside a `<rede>` element or directly under its agenda
+    item. Turns outside `<rede>` are then split by *which* agenda item, because
+    the two populations behave nothing alike (ENG-362):
+
+    - `FRAGESTUNDE` — question time: the agenda item is headed `Fragestunde` or
+      `Befragung der Bundesregierung`. Almost every outside-`<rede>` turn in
+      WP19–21 is here: 11 112 of the 11 211 measured, all of them Fragestunde
+      exchanges between an asking MP and a Parl. Staatssekretär.
+    - `OTHER` — the rest: procedural speeches at `<sitzungsbeginn>` (a
+      Geschäftsordnung debate before the agenda) and the odd unannounced reply
+      in a debate, ~100 turns across three periods.
+    """
+
+    REDE = "rede"
+    FRAGESTUNDE = "fragestunde"
+    OTHER = "other"
 
 
 class Speaker(BaseModel):
@@ -97,7 +120,13 @@ class Speech(BaseModel):
     #: delivered aloud. 17 of 112 in protocol 21/90, 0 of 191 in 20/177, so the
     #: share varies by sitting (§5.2). Tagged either way so that whether these
     #: count toward an activity score stays a decision rather than an accident.
+    #: Covers both kinds of annex text: *Zu Protokoll gegebene Reden* and
+    #: written statements on a vote under §31 GO-BT (`Erklärung nach § 31 GO`).
+    #: Neither was spoken; by `anlagen-typ`, 15 of 21/90's 17 annex speeches are
+    #: §31 statements (report-weights.md §10).
     zu_protokoll: bool = False
+    #: Inside a `<rede>`, or a question-time / other turn outside one (ENG-362).
+    kind: SegmentKind = SegmentKind.REDE
 
     @property
     def word_count(self) -> int:
@@ -191,6 +220,14 @@ class Protocol(BaseModel):
     start_time: str | None = None
     end_time: str | None = None
     location: str | None = None
+    #: A *vorläufige* (provisional) protocol: published before the annexes were
+    #: complete, and closing with "Der gesamte und damit endgültige Stenografische
+    #: Bericht der N. Sitzung wird am … veröffentlicht" (ENG-365). Its annex
+    #: speeches are missing — 21/40's XML has 4 annexes where the final PDF has
+    #: 18 — so a sync re-checks it until the final version replaces it.
+    provisional: bool = False
+    #: The date that closing line promises the final version for, when legible.
+    final_expected: dt.date | None = None
     speeches: list[Speech] = Field(default_factory=list)
     ballots: list[BallotBlock] = Field(default_factory=list)
 
