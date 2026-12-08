@@ -28,6 +28,7 @@ from __future__ import annotations
 # `datetime.date` is imported qualified because `Protocol` has a field *named*
 # `date`, which would otherwise shadow the type in its own annotation namespace.
 import datetime as dt
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +43,34 @@ SPEECH_PARAGRAPH_CLASSES = frozenset({"J", "J_1", "O", "Z", "J_Abstand"})
 #: The speaker-header paragraph class. Every occurrence re-attributes the
 #: segment — this is the multi-speaker fix (§5.2).
 SPEAKER_PARAGRAPH_CLASS = "redner"
+
+
+class SegmentKind(StrEnum):
+    """What kind of turn a segment is — the `speeches.segmentKind` column.
+
+    Question time is decided by the *agenda item*, never by the XML nesting,
+    because the two question-time formats nest differently (ENG-362): a
+    Regierungsbefragung prints its turns inside `<rede>`, a Fragestunde
+    outside one. Classifying by nesting would label the same kind of exchange
+    two ways and hide almost all of the Regierungsbefragung among debate
+    speeches.
+
+    - `FRAGESTUNDE` — an item headed `Fragestunde`: an MP's tabled oral
+      question, a Parl. Staatssekretär's answer, and follow-ups. Printed outside
+      `<rede>`.
+    - `REGIERUNGSBEFRAGUNG` — an item headed `Befragung der Bundesregierung`: a
+      minister (or the chancellor) answering MPs' unscripted questions. Printed
+      inside `<rede>`, one per exchange — 21/85 TOP 1 is 73 of them.
+    - `REDE` — any other turn inside a `<rede>`: a debate speech, or an annex
+      speech (see `Speech.zu_protokoll`).
+    - `OTHER` — any other turn outside a `<rede>`: procedural speeches at
+      `<sitzungsbeginn>` and the odd unannounced reply, ~100 turns across WP19–21.
+    """
+
+    REDE = "rede"
+    FRAGESTUNDE = "fragestunde"
+    REGIERUNGSBEFRAGUNG = "regierungsbefragung"
+    OTHER = "other"
 
 
 class Speaker(BaseModel):
@@ -97,7 +126,13 @@ class Speech(BaseModel):
     #: delivered aloud. 17 of 112 in protocol 21/90, 0 of 191 in 20/177, so the
     #: share varies by sitting (§5.2). Tagged either way so that whether these
     #: count toward an activity score stays a decision rather than an accident.
+    #: Covers both kinds of annex text: *Zu Protokoll gegebene Reden* and
+    #: written statements on a vote under §31 GO-BT (`Erklärung nach § 31 GO`).
+    #: Neither was spoken; by `anlagen-typ`, 15 of 21/90's 17 annex speeches are
+    #: §31 statements (report-weights.md §10).
     zu_protokoll: bool = False
+    #: Question time by agenda item, else inside / outside a `<rede>` (ENG-362).
+    kind: SegmentKind = SegmentKind.REDE
 
     @property
     def word_count(self) -> int:
@@ -191,6 +226,15 @@ class Protocol(BaseModel):
     start_time: str | None = None
     end_time: str | None = None
     location: str | None = None
+    #: A *vorläufige* (provisional) protocol: closing with "Der gesamte und damit
+    #: endgültige Stenografische Bericht der N. Sitzung wird am … veröffentlicht"
+    #: (ENG-365). Its annex speeches are missing — 21/40's XML has 4 annexes
+    #: where the final PDF has 18 — and, as measured, the XML is never replaced:
+    #: the complete version is published as PDF only. See
+    #: `Pipeline._recheck_provisional`.
+    provisional: bool = False
+    #: The date that closing line promises the final version for, when legible.
+    final_expected: dt.date | None = None
     speeches: list[Speech] = Field(default_factory=list)
     ballots: list[BallotBlock] = Field(default_factory=list)
 

@@ -593,6 +593,26 @@ def test_zu_protokoll_speeches_are_included_or_excluded_deliberately(resolver) -
     assert transform.speech_payloads(protocol, resolver, include_zu_protokoll=True)
 
 
+def test_every_speech_payload_carries_its_kind_and_zu_protokoll_flag(resolver) -> None:
+    """ENG-362/364: both columns are sent on every row, so a re-ingested
+    sitting has no row left without them, and a score can exclude annex words
+    and tell question time from debate."""
+    from bundestrack.models.speeches import SegmentKind
+
+    protocol = ProtocolClient.parse(fixture_bytes("protocols", "21090_excerpt.xml"))
+    for speech in protocol.speeches:
+        speech.speaker = speech.speaker.model_copy(update={"id": "11004011"})
+    protocol.speeches[0].kind = SegmentKind.FRAGESTUNDE
+
+    payloads = transform.speech_payloads(protocol, resolver, protocol_id="5806")
+
+    assert payloads[0]["segmentKind"] == "fragestunde"
+    assert {p["segmentKind"] for p in payloads[1:]} == {"rede"}
+    written = [p for p, s in zip(payloads, protocol.speeches, strict=True) if s.zu_protokoll]
+    assert written and all(p["zuProtokoll"] is True for p in written)
+    assert all(isinstance(p["zuProtokoll"], bool) for p in payloads)
+
+
 def test_the_feed_aggregates_a_sitting_rather_than_listing_every_segment() -> None:
     """Four rows in `speeches` is right; four feed entries on one day is not.
 

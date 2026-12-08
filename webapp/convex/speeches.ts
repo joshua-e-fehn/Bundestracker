@@ -41,7 +41,9 @@ import { speechInput } from "./schema"
 
 // --- read models ----------------------------------------------------------
 
-const speechDoc = v.object({ id: v.id("speeches"), ...speechInput, createdAt: v.number() })
+/** Exported so convex/speeches.test.ts can check it against the stored table:
+ * a stored field missing here 500s every speech query in production. */
+export const speechDoc = v.object({ id: v.id("speeches"), ...speechInput, createdAt: v.number() })
 
 const toSpeechDoc = withId<"speeches">
 

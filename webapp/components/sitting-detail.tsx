@@ -11,6 +11,7 @@ import {
   usePeriodHref,
 } from "@/components/providers/period-provider"
 import { SourceCoverageNote } from "@/components/source-coverage-note"
+import { SpeechKindLabel } from "@/components/speech-kind-label"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { VoteOutcomeBadge } from "@/components/vote-outcome-badge"
@@ -336,6 +337,8 @@ type SpeechRow = {
     protocolId: string | null
     wordCount: number | null
     topic: string | null
+    zuProtokoll?: boolean
+    segmentKind?: "rede" | "fragestunde" | "regierungsbefragung" | "other"
     createdAt: number
   }
   name: string
@@ -417,6 +420,10 @@ function SpeechesSection({
                         })}
                       </span>
                     ) : null}
+                    <SpeechKindLabel
+                      zuProtokoll={row.speech.zuProtokoll}
+                      segmentKind={row.speech.segmentKind}
+                    />
                     <a
                       href={protocolPdfUrl(row.speech.wahlperiode, row.speech.sitzungnr)}
                       target="_blank"

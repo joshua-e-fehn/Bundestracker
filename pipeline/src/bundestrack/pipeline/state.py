@@ -37,6 +37,11 @@ A JSON file beside the pipeline, holding three things:
   current period fresh, and the chamber a reader is actually looking at went
   unenriched. See `contact_key`.
 
+- **Which ingested protocols were provisional** — a *vorläufige* XML lacks its
+  annexes (ENG-365). The sync re-asks DIP about each one for a short grace
+  period after the date its closing line promised, then stops: as measured,
+  the complete version is published as PDF only. See `provisional_protocols`.
+
 A file rather than a Convex table on purpose: it is operational state about
 *fetching*, not data about parliament, and the sync must be able to decide what
 to fetch before it can reach a deployment. Losing it costs a wider window, not
@@ -48,7 +53,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -129,6 +134,42 @@ FUTURE_TIMESTAMP_WARNING = timedelta(days=1)
 #: A daily sync therefore refreshes roughly a thirtieth of the roster.
 CONTACT_TTL = timedelta(days=30)
 
+#: How long past its promised date a provisional protocol is still re-checked
+#: (ENG-365). The research that motivated the re-check assumed the final XML
+#: replaces the provisional one. The data says otherwise. On 2026-12-07 all 21
+#: provisional WP21 XMLs still matched DIP's current `xml_hash`, 21/14 seventeen
+#: months after its promised date. 13 WP19/20 XMLs, the oldest promised for
+#: October 2018, were still provisional too. 21/40's final PDF (`pdf_hash`
+#: matching DIP) has 18 annexes where its XML has 4. The complete protocol
+#: is a PDF. Two weeks is the insurance window in case a replacement ever
+#: arrives on time. After it, the entry is marked abandoned, reported once,
+#: and no longer costs a DIP request per sync. Without this bound, the waiting
+#: list and its daily requests would only grow (21 for WP21 today).
+PROVISIONAL_GRACE = timedelta(days=14)
+
+
+class ProvisionalProtocol(BaseModel):
+    """One ingested protocol whose XML was still the provisional version."""
+
+    wahlperiode: int
+    #: `21/14` — for the report, so a reader sees which sitting is waiting.
+    dokumentnummer: str
+    #: The date the protocol's closing line promised the final version for, ISO
+    #: 8601, or None when the line could not be read.
+    final_expected: str | None = None
+    #: The day the provisional XML was ingested, ISO 8601. The grace period is
+    #: counted from it when `final_expected` is unreadable.
+    recorded_on: str | None = None
+    #: Past `PROVISIONAL_GRACE` with no new XML. The final version exists only
+    #: as PDF, so its annex speeches are missing from the speeches table. Kept
+    #: as a record of which sittings are incomplete, never re-checked.
+    abandoned: bool = False
+
+    def expires_on(self) -> date | None:
+        """The last day this protocol is re-checked, or None if no date is known."""
+        base = self.final_expected or self.recorded_on
+        return date.fromisoformat(base) + PROVISIONAL_GRACE if base else None
+
 
 class SyncState(BaseModel):
     """Everything a run inherits from the one before it."""
@@ -143,6 +184,14 @@ class SyncState(BaseModel):
     #: on every Bundestag protocol (§5.1), and the MD5 of the XML — so this is
     #: what lets a sync skip re-downloading ~1.2 MB per unchanged sitting.
     protocol_hashes: dict[str, str] = Field(default_factory=dict)
+    #: DIP protocol id → the provisional protocol ingested under it (ENG-365).
+    #: A *vorläufige* XML lacks annexes. 21/40's has 4 where the final PDF has
+    #: 18. Its closing line promises the final version for a date. Its record
+    #: is re-read by id each sync until `PROVISIONAL_GRACE` past that date, and
+    #: the entry is dropped if an ingest parses a final version. After the
+    #: grace period it is kept but marked `abandoned`. Whether a new version
+    #: arrived is still decided by `protocol_hashes`.
+    provisional_protocols: dict[str, ProvisionalProtocol] = Field(default_factory=dict)
     #: Ballots already ingested, per Wahlperiode, as `wp/sitzung/abstimmung`.
     #: The named-vote listing ignores every date parameter tried in research
     #: (§4.1), so an incremental run cannot ask the server for new ballots — it
@@ -399,6 +448,65 @@ class SyncState(BaseModel):
         time instead of skipping it forever.
         """
         self.protocol_hashes[protocol_id] = xml_hash
+
+    # -- provisional protocols (ENG-365) -----------------------------------
+
+    def provisional_ids(self, wahlperiode: int) -> list[str]:
+        """The DIP ids of this period's protocols still awaiting a final XML.
+
+        Abandoned entries are excluded. Their final version is PDF only, so
+        asking DIP again costs a request and can return nothing new.
+        """
+        return sorted(
+            protocol_id
+            for protocol_id, entry in self.provisional_protocols.items()
+            if entry.wahlperiode == wahlperiode and not entry.abandoned
+        )
+
+    def abandoned_provisional_ids(self, wahlperiode: int) -> list[str]:
+        """This period's provisional protocols that will not be re-checked again."""
+        return sorted(
+            protocol_id
+            for protocol_id, entry in self.provisional_protocols.items()
+            if entry.wahlperiode == wahlperiode and entry.abandoned
+        )
+
+    def record_provisional(
+        self,
+        protocol_id: str,
+        *,
+        wahlperiode: int,
+        dokumentnummer: str,
+        final_expected: str | None,
+        recorded_on: str | None = None,
+    ) -> None:
+        self.provisional_protocols[protocol_id] = ProvisionalProtocol(
+            wahlperiode=wahlperiode,
+            dokumentnummer=dokumentnummer,
+            final_expected=final_expected,
+            recorded_on=recorded_on,
+        )
+
+    def abandon_expired_provisional(self, wahlperiode: int, today: date) -> list[str]:
+        """Mark waiting protocols past their grace period abandoned.
+
+        Returns the newly abandoned ids, so the caller reports each one once.
+        An entry with no readable date never expires here, because there is
+        nothing to count from. `record_provisional` always sets `recorded_on`
+        from the pipeline, so only a hand-written entry lacks both dates.
+        """
+        expired: list[str] = []
+        for protocol_id in self.provisional_ids(wahlperiode):
+            entry = self.provisional_protocols[protocol_id]
+            last_day = entry.expires_on()
+            if last_day is not None and today > last_day:
+                entry.abandoned = True
+                expired.append(protocol_id)
+        return expired
+
+    def settle_provisional(self, protocol_id: str) -> bool:
+        """Forget a protocol whose final version has been ingested. True if it was waiting."""
+        return self.provisional_protocols.pop(protocol_id, None) is not None
 
     # -- contact freshness -------------------------------------------------
 
