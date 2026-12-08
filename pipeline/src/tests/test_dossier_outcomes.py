@@ -401,3 +401,35 @@ def test_the_backfill_walks_only_the_covered_types_and_writes_only_its_tables(tm
     assert set(loader.paths) <= {"dossier-roles", "dossiers", "dossier-events"}
     assert "mps" not in loader.paths, "the roster is read, never re-posted"
     assert pipeline.state.watermarks == marks, "the daily sync's window is untouched"
+
+
+def test_a_deployment_without_the_routes_costs_the_read_model_not_the_run() -> None:
+    """Deploys are manual: the pipeline can reach Convex before the routes do.
+
+    A 404 on `dossier-*` must not fail the activity, referral or motion stage
+    those writes ride on — they are core, and this table is not.
+    """
+    from bundestrack.pipeline.load import ConvexError
+    from bundestrack.pipeline.sync import sync
+    from tests.test_pipeline_sync import build
+
+    dip = DossierDIP()
+    pipeline, loader = build(dip=dip)
+    refused: list[str] = []
+    original = loader.post
+
+    def post(path: str, payload: dict) -> dict:
+        if path.startswith("dossier"):
+            refused.append(path)
+            raise ConvexError(f"404 from https://example.convex.site/api/pipeline/{path}")
+        return original(path, payload)
+
+    loader.post = post  # type: ignore[method-assign]
+    report = sync(WP, pipeline=pipeline)
+
+    for name in ("activities", "committee-referrals", "motions"):
+        (stage,) = [s for s in report.stages if s.name == name]
+        assert stage.ok, f"{name}: {stage.error}"
+    assert len(refused) == 1, "the first refusal stops the rest of the run's attempts"
+    notes = [n for s in report.stages for n in s.notes if "documented-outcomes" in n]
+    assert notes and "404" in notes[0]

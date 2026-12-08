@@ -53,7 +53,7 @@ a crash could corrupt are the two things that are written last and atomically.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -76,7 +76,7 @@ from bundestrack.models.enrichment import MPProfileLink, normalise_printed_name
 from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
 from bundestrack.pipeline.join import MPResolver
-from bundestrack.pipeline.load import BatchResult, ConvexError, ConvexLoader
+from bundestrack.pipeline.load import BatchResult, ConvexAuthError, ConvexError, ConvexLoader
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -331,6 +331,9 @@ class Pipeline:
         #: link. See `transform.ballot_outcome_index`.
         self._ballot_outcomes: dict[transform.BallotKey, transform.BallotOutcome] = {}
         self._ambiguous_outcome_keys: set[transform.BallotKey] = set()
+        #: Set by the first refused documented-outcomes write; later ones in
+        #: this run are skipped. See `_dossier_write`.
+        self._dossier_write_error: str | None = None
 
     def close(self) -> None:
         for client in (
@@ -742,7 +745,11 @@ class Pipeline:
                 transform.dossier_event_payloads(batch, wahlperiode=self.wahlperiode)
             )
             if event_payloads:
-                dossier_events.merge(self.loader.upsert_dossier_events(event_payloads))
+                written = self._dossier_write(
+                    stage, self.loader.upsert_dossier_events, event_payloads
+                )
+                if written:
+                    dossier_events.merge(written)
 
             # Accumulated as the steps stream past rather than by keeping them:
             # only the `(sitting, tally) → Vorgang` entry is wanted, and holding
@@ -879,7 +886,11 @@ class Pipeline:
 
             role_payloads = list(transform.dossier_role_payloads(batch, resolver))
             if role_payloads:
-                roles.merge(self.loader.upsert_dossier_roles(role_payloads))
+                written = self._dossier_write(
+                    stage, self.loader.upsert_dossier_roles, role_payloads
+                )
+                if written:
+                    roles.merge(written)
 
         stage.result = result
         stage.notes.append(str(questions))
@@ -975,10 +986,12 @@ class Pipeline:
         if motions:
             stage.result = self.loader.upsert_motions(motions)
             stage.notes.append(f"{len(payloads)} records deduplicated to {len(motions)} motions")
-        if dossiers:
-            stage.notes.append(str(self.loader.upsert_dossiers(dossiers)))
-        if promulgations:
-            stage.notes.append(str(self.loader.upsert_dossier_events(promulgations)))
+        for written in (
+            self._dossier_write(stage, self.loader.upsert_dossiers, dossiers),
+            self._dossier_write(stage, self.loader.upsert_dossier_events, promulgations),
+        ):
+            if written:
+                stage.notes.append(str(written))
 
         # Only for motions this run actually wrote: `upsertMotionSponsors`
         # throws when the motion is absent, and an activity can reference a
@@ -1525,6 +1538,39 @@ class Pipeline:
             stage.notes.append(f"{removed} seats of members no longer sitting removed")
 
     # -- helpers -----------------------------------------------------------
+
+    def _dossier_write(
+        self,
+        stage: StageReport,
+        write: Callable[[Sequence[dict[str, Any]]], BatchResult],
+        payloads: Sequence[dict[str, Any]],
+    ) -> BatchResult | None:
+        """One documented-outcomes write (ENG-371), isolated from its host stage.
+
+        These rows ride the activity, referral and motion stages to save the
+        WAF a second walk — but they are an unscored side table, and those
+        stages are core. Deploys are manual and ordered by hand, so a pipeline
+        that reaches a deployment without the `dossier-*` routes would 404 here;
+        that must cost the read model, not the day's activities and motions.
+        The first refusal is noted on the stage and the rest of the run skips
+        the writes, rather than logging the same 404 a few hundred times.
+        `backfill-dossier-outcomes` refills whatever was skipped.
+
+        `ConvexAuthError` is not caught: a rejected key fails every write, and
+        the host stage should say so.
+        """
+        if self._dossier_write_error is not None or not payloads:
+            return None
+        try:
+            return write(payloads)
+        except ConvexAuthError:
+            raise
+        except ConvexError as error:
+            self._dossier_write_error = str(error)
+            note = f"⚠ documented-outcomes writes skipped for this run: {error}"
+            logger.warning(note)
+            stage.notes.append(note)
+            return None
 
     def _window(self, stream: str, since: str | None) -> str | None:
         """The `f.aktualisiert.start` this stage should ask for.
