@@ -2,7 +2,7 @@ import { defineSchema, defineTable } from "convex/server"
 import { type Validator, v } from "convex/values"
 // Relative, not "@/lib/...": convex/tsconfig.json defines no path aliases.
 import type { Locale } from "../lib/i18n"
-import type { ScoreComponent } from "../lib/scoring"
+import type { ScoreArea, ScoreComponent } from "../lib/scoring"
 import { EVENT_TYPES, type EventType } from "../lib/taxonomy"
 import { literalUnion } from "./lib/validators"
 
@@ -205,6 +205,76 @@ export const scoreBreakdown = v.object({
   committees: scoreComponentBreakdown,
   billSponsorships: scoreComponentBreakdown,
 } satisfies Record<ScoreComponent, typeof scoreComponentBreakdown>)
+
+/** Per-area weights (lib/scoring.ts `SCORE_AREAS`). */
+export const areaWeights = v.object({
+  speaking: v.number(),
+  committee: v.number(),
+  initiatives: v.number(),
+  voting: v.number(),
+} satisfies Record<ScoreArea, Validator<number>>)
+
+/**
+ * Phase-1 raw inputs of the percentile score (lib/scoring.ts `AreaInputs`).
+ * Optional: rows written before ENG-368 have none until the next recompute.
+ */
+export const areaInputs = v.object({
+  months: v.number(),
+  speakWords: v.number(),
+  rapporteurships: v.number(),
+  chair: v.boolean(),
+  initCredit: v.number(),
+  initOdd: v.number(),
+  initEven: v.number(),
+  monthsOdd: v.number(),
+  monthsEven: v.number(),
+  votesCast: v.number(),
+  votesEligible: v.number(),
+})
+
+/** Why a member is outside the reference set by office (badge, ENG-369). */
+export const officeMark = v.union(v.null(), v.literal("government"), v.literal("praesidium"))
+
+/**
+ * Phase-2 result: the four area percentiles, the shrinkage detail of
+ * initiatives, the office badge and the exact rank (lib/scoring.ts
+ * `finaliseAreaScores`). `areas` is a list rather than four fixed keys so a
+ * role-specific area set (ENG-370, "Regierungsarbeit") plugs in without a
+ * schema change.
+ */
+export const areaScores = v.object({
+  areas: v.array(
+    v.object({
+      area: v.string(),
+      weight: v.number(),
+      percentile: v.number(),
+      raw: v.number(),
+    }),
+  ),
+  initiatives: v.union(
+    v.null(),
+    v.object({ measured: v.number(), reliability: v.number(), estimated: v.boolean() }),
+  ),
+  office: officeMark,
+  /** In the reference distribution the percentiles are taken against. */
+  inReference: v.boolean(),
+  /** Competition rank among the compared (sitting) members, or null. */
+  rank: v.union(v.null(), v.number()),
+  /** How many members that rank is out of. */
+  rankedCount: v.number(),
+  /** The period is in its first year: initiatives are "vorläufig". */
+  provisional: v.boolean(),
+})
+
+/**
+ * Fields of a score row that Convex derives and the pipeline never posts —
+ * on the table, not in `activityScoreInput`, like `signerCount`. Optional
+ * because the table is populated.
+ */
+export const activityScoreDerived = {
+  areaInputs: v.optional(areaInputs),
+  areaScores: v.optional(areaScores),
+}
 
 // --- table field definitions ----------------------------------------------
 //
@@ -1427,6 +1497,7 @@ const schema = defineSchema({
 
   activityScores: defineTable({
     ...activityScoreInput,
+    ...activityScoreDerived,
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -1435,6 +1506,29 @@ const schema = defineSchema({
     // read `totalScore` descending. Sorting in memory would mean collecting all
     // 630 MPs to return the top ten.
     .index("by_wahlperiode_and_month_and_totalScore", ["wahlperiode", "month", "totalScore"]),
+
+  /**
+   * The parameters one finalise run froze for one (period, window): r_f per
+   * Fraktion, the shrinkage slope b, the rapporteur means and the reference
+   * size (ENG-369). `month` null is the period, whose r_f and b every month
+   * row of that period reuses; the method page publishes r_f from here.
+   *
+   * Lists of `{ fraktion, value }` rather than objects keyed by Fraktion:
+   * Convex field names must be plain ASCII, and `BÜNDNIS 90/DIE GRÜNEN` is not.
+   */
+  scoreParameters: defineTable({
+    wahlperiode: v.number(),
+    month: v.union(v.null(), v.string()),
+    reliability: v.array(v.object({ fraktion: v.string(), value: v.number() })),
+    slope: v.number(),
+    chamberRapporteurMean: v.number(),
+    fraktionRapporteurMean: v.array(v.object({ fraktion: v.string(), value: v.number() })),
+    referenceSize: v.number(),
+    rankedCount: v.number(),
+    provisional: v.boolean(),
+    weights: areaWeights,
+    computedAt: v.number(),
+  }).index("by_wahlperiode_and_month", ["wahlperiode", "month"]),
 
   seatingAssignments: defineTable({ ...seatingAssignmentInput, createdAt: v.number() })
     .index("by_mpInternalId_and_wahlperiode", ["mpInternalId", "wahlperiode"])

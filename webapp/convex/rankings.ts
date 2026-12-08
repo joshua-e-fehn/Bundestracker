@@ -25,11 +25,11 @@ import {
 import { monthRange } from "../lib/trends"
 import type { Doc } from "./_generated/dataModel"
 import { type QueryCtx, query } from "./_generated/server"
-import { monthWindow } from "./activityScores"
+import { heldOffice, monthWindow } from "./activityScores"
 import { pageLimit } from "./lib/ingest"
 import { literalUnion } from "./lib/validators"
 import { periodRoster, photoFields } from "./mps"
-import { scoreBreakdown } from "./schema"
+import { areaScores, scoreBreakdown } from "./schema"
 // The group-line rule, imported rather than restated — see `windowDissent`.
 import { dissentFlagsFor, tallyByGroup } from "./votes"
 
@@ -113,6 +113,9 @@ const rankingRow = v.object({
   committeeCount: v.number(),
   billSponsorshipCount: v.number(),
   scoreBreakdown,
+  /** Area percentiles, office badge and exact rank (ENG-368); absent until the
+   * period has been finalised. */
+  areaScores: v.optional(areaScores),
 })
 
 const rankingMetric: Validator<RankingMetric> = literalUnion(RANKING_METRICS)
@@ -253,6 +256,13 @@ async function scoredRoster(
       withheld++
       continue
     }
+    // The bottom of a board never names a government office holder or a
+    // Präsidium member: they do different work rather than less (ENG-369).
+    // Counted with `withheld`, which is "not named at this end of the board".
+    if (direction === "asc" && heldOffice(score)) {
+      withheld++
+      continue
+    }
     joined.push({ score, mp })
   }
   return { joined, withheld, departed }
@@ -299,6 +309,7 @@ function toRow(score: Doc<"activityScores">, mp: Doc<"mps">) {
     committeeCount: score.committeeCount,
     billSponsorshipCount: score.billSponsorshipCount,
     scoreBreakdown: score.scoreBreakdown,
+    ...(score.areaScores !== undefined ? { areaScores: score.areaScores } : {}),
   }
 }
 

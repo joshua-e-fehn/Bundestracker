@@ -94,13 +94,35 @@ export async function committeeCount(
   mpInternalId: string,
   wahlperiode: number,
 ): Promise<number> {
+  return (await committeeSeats(ctx, mpInternalId, wahlperiode)).length
+}
+
+/** One MP's committee seats in a period, with role and dates — what the
+ * percentile score reads to find a full-committee chair (ENG-368). */
+export async function committeeSeats(
+  ctx: QueryCtx,
+  mpInternalId: string,
+  wahlperiode: number,
+): Promise<
+  Array<{
+    committeeName: string
+    role: string | null
+    startDate: string | null
+    endDate: string | null
+  }>
+> {
   const rows = await ctx.db
     .query("committeeMemberships")
     .withIndex("by_mpInternalId_and_wahlperiode_and_committeeName", (q) =>
       q.eq("mpInternalId", mpInternalId).eq("wahlperiode", wahlperiode),
     )
     .collect()
-  return rows.length
+  return rows.map((row) => ({
+    committeeName: row.committeeName,
+    role: row.role,
+    startDate: row.startDate,
+    endDate: row.endDate,
+  }))
 }
 
 // --- public queries -------------------------------------------------------

@@ -92,6 +92,8 @@ const USAGE_ROOTS: string[] = [
 const ALLOWLIST: Record<string, string> = {
   "auth.getCurrentUser":
     "read by the @convex-dev/better-auth React hooks during session hydration — no static api.auth.getCurrentUser reference exists in the tree",
+  "activityScores.getScoreParameters":
+    "ENG-369: r_f per Fraktion for the method page; its caller is components/about-page.tsx in the stacked UI PR (claude/percentile-score-ui) — remove this entry there",
   "governmentOffices.getGovernmentOffices":
     "ENG-367 data layer; its caller is the office badge and the 'Regierungsarbeit im Parlament' area (ENG-369), which ship in the scoring PR — remove this entry when that lands",
   "meta.getVersion":

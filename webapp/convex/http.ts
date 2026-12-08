@@ -360,6 +360,12 @@ ingestionRoute("seating/generate", internal.seating.generateSeating)
  * convex/scoreSweep.ts for why it is sliced. */
 ingestionRoute("scores/recompute", internal.activityScores.recomputeScores)
 
+/** Phase 2 of the percentile score for one window — call once after the
+ * `scores/recompute` loop for that window has finished (ENG-368). The period
+ * (`month: null`) before its months: a month reuses the period's frozen r_f
+ * and b, and finalises the period itself if it has never been finalised. */
+ingestionRoute("scores/finalise", internal.activityScores.finaliseScores)
+
 /**
  * Fills `searchText` on feed events written before the field existed; loop on
  * the returned `cursor` until `done`.
