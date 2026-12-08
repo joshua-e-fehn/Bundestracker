@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { AreaInputs } from "../lib/scoring"
 import { finaliseScores, gatherPeriod, getRankings, narrow } from "./activityScores"
-import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
+import { handlerOf, recordingCtx, writableCtx } from "./lib/readRecorder.testing"
 import { getMetricRankings, getRisingRankings } from "./rankings"
 
 /**
@@ -9,32 +9,11 @@ import { getMetricRankings, getRisingRankings } from "./rankings"
  * fixture: who is in the reference, what is written, what it costs to read,
  * and who the least-active board may name.
  *
- * `recordingCtx` models reads only; `writable` below adds `patch` and `insert`
+ * `recordingCtx` models reads only; `writableCtx` adds `patch` and `insert`
  * over the same rows so the handler can be called as Convex would call it.
  */
 
 type Row = Record<string, unknown> & { _id: string }
-
-function writable(tables: Record<string, Row[]>) {
-  const { ctx, cost } = recordingCtx(tables)
-  let next = 0
-  const db = ctx.db as unknown as Record<string, unknown>
-  db.patch = async (id: string, fields: Record<string, unknown>) => {
-    for (const rows of Object.values(tables)) {
-      const row = rows.find((r) => r._id === id)
-      if (row) Object.assign(row, fields)
-    }
-  }
-  db.insert = async (table: string, fields: Record<string, unknown>) => {
-    const id = `${table}-${next++}`
-    tables[table] = tables[table] ?? []
-    tables[table].push({ _id: id, ...fields })
-    return id
-  }
-  const meta = ctx as unknown as Record<string, unknown>
-  meta.runMutation = async () => null
-  return { ctx, cost, tables }
-}
 
 const WP = 21
 const START = "2025-03-25"
@@ -112,7 +91,7 @@ const finalise = handlerOf<{ wahlperiode: number; month: string | null }, Record
 
 describe("finaliseScores", () => {
   test("writes every row, keeps office holders out of the reference, stores parameters", async () => {
-    const { ctx, tables } = writable(fixture())
+    const { ctx, tables } = writableCtx(fixture())
     const result = await finalise(ctx, { wahlperiode: WP, month: null })
 
     // 24 backbenchers; minister (office), lone (fraktionslos) and newcomer
@@ -143,7 +122,7 @@ describe("finaliseScores", () => {
   })
 
   test("reads the window, the roster and the offices once each — no fetch by id", async () => {
-    const { ctx, cost } = writable(fixture())
+    const { ctx, cost } = writableCtx(fixture())
     await finalise(ctx, { wahlperiode: WP, month: null })
     const tablesRead = cost.reads.map((read) => read.table)
     expect(tablesRead.filter((t) => t === "activityScores")).toHaveLength(1)
@@ -160,7 +139,7 @@ describe("finaliseScores", () => {
     for (const row of [...tables.activityScores]) {
       tables.activityScores.push({ ...row, _id: `${row._id}-m`, month: "2026-11" })
     }
-    const { ctx } = writable(tables)
+    const { ctx } = writableCtx(tables)
     await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
     const months = (tables.scoreParameters as Array<Row & { month: string | null }>).map(
       (row) => row.month,
@@ -171,7 +150,7 @@ describe("finaliseScores", () => {
   })
 
   test("the least-active board never names an office holder", async () => {
-    const { ctx, tables } = writable(fixture())
+    const { ctx, tables } = writableCtx(fixture())
     await finalise(ctx, { wahlperiode: WP, month: null })
     // Put the minister at the very bottom.
     const minister = tables.activityScores.find((row) => row.mpInternalId === "minister") as Row
@@ -234,7 +213,7 @@ describe("the exposure floor", () => {
   }
 
   test("a member under six months gets percentiles but no exact rank", async () => {
-    const { ctx, tables } = writable(withSuccessor())
+    const { ctx, tables } = writableCtx(withSuccessor())
     const result = await finalise(ctx, { wahlperiode: WP, month: null })
     const byId = new Map(tables.activityScores.map((row) => [row.mpInternalId, row as Scored]))
     const successor = byId.get("successor") as Scored
@@ -253,7 +232,7 @@ describe("the exposure floor", () => {
   })
 
   test("the home boards and the score boards leave them out and count them", async () => {
-    const { ctx, tables } = writable(withSuccessor())
+    const { ctx, tables } = writableCtx(withSuccessor())
     await finalise(ctx, { wahlperiode: WP, month: null })
     tables.dissentTallies = []
     const home = handlerOf<object, Array<{ mpInternalId: string }>>(getRankings)
@@ -288,7 +267,7 @@ describe("rising this month", () => {
       })
       tables.activityScores.push({ ...row, _id: `${row._id}-cur`, month: "2026-11" })
     }
-    const { ctx } = writable(tables)
+    const { ctx } = writableCtx(tables)
     await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
     const rising = handlerOf<object, { rows: Array<{ change: number }>; notComparable: number }>(
       getRisingRankings,

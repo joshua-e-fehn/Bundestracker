@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { AreaInputs, GOVERNMENT_AREA } from "../lib/scoring"
 import { finaliseScores, gatherPeriod, narrow } from "./activityScores"
-import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
+import { handlerOf, recordingCtx, writableCtx } from "./lib/readRecorder.testing"
 
 /**
  * "Regierungsarbeit im Parlament" (ENG-370) on the Convex side: what phase 1
@@ -170,23 +170,6 @@ describe("phase 1: government inputs", () => {
 
 // --- phase 2 -----------------------------------------------------------------------
 
-function writable(tables: Record<string, Row[]>) {
-  const { ctx } = recordingCtx(tables)
-  const db = ctx.db as unknown as Record<string, unknown>
-  let next = 0
-  db.patch = async (id: string, fields: Record<string, unknown>) => {
-    for (const rows of Object.values(tables)) {
-      const row = rows.find((r) => r._id === id)
-      if (row) Object.assign(row, fields)
-    }
-  }
-  db.insert = async (table: string, fields: Record<string, unknown>) => {
-    tables[table] = tables[table] ?? []
-    tables[table].push({ _id: `${table}-${next++}`, ...fields })
-  }
-  return { ctx, tables }
-}
-
 function inputs(seed: number, months = 20): AreaInputs {
   return {
     months,
@@ -272,7 +255,7 @@ type Stored = Row & {
 
 describe("phase 2: the government area", () => {
   test("office holders get the government area, the badge, a rank — and move no one else", async () => {
-    const { ctx, tables } = writable(phase2Fixture())
+    const { ctx, tables } = writableCtx(phase2Fixture())
     const result = await finalise(ctx, { wahlperiode: WP, month: null })
     expect(result.referenceSize).toBe(24)
     const byId = new Map(
@@ -301,7 +284,7 @@ describe("phase 2: the government area", () => {
     expect(stale.areaScores.office).toBe("government")
 
     // Backbench members score exactly what the backbench formula gives them.
-    const { ctx: ctx2, tables: without } = writable(phase2Fixture())
+    const { ctx: ctx2, tables: without } = writableCtx(phase2Fixture())
     without.activityScores = (without.activityScores as Stored[]).map((row) =>
       String(row.mpInternalId).startsWith("psts")
         ? { ...row, areaInputs: { ...(row.areaInputs as AreaInputs), government: undefined } }
