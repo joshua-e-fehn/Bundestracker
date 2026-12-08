@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { AreaInputs } from "../lib/scoring"
 import { finaliseScores, gatherPeriod, getRankings, narrow } from "./activityScores"
 import { handlerOf, recordingCtx } from "./lib/readRecorder.testing"
+import { getMetricRankings, getRisingRankings } from "./rankings"
 
 /**
  * Phase 2 of the percentile score (ENG-368/369), run against an in-memory
@@ -186,6 +187,128 @@ describe("finaliseScores", () => {
       requireFullDataBasis: true,
     })
     expect(bottom.map((row) => row.mpInternalId)).not.toContain("minister")
+  })
+})
+
+describe("the exposure floor", () => {
+  // A successor sworn in a fortnight ago: a handful of records over a tiny
+  // exposure is a per-month rate at the top of the chamber. The review's
+  // reproduction put such a member at rank 1 of 573 with 96 points.
+  function withSuccessor() {
+    const tables = fixture()
+    tables.mps.push({
+      _id: "mp-successor",
+      internalId: "successor",
+      wahlperiode: WP,
+      name: "successor",
+      fraktion: "AfD",
+      dipPersonId: "dip-successor",
+      datesInOffice: { start: "2026-11-24", end: null },
+    })
+    tables.activityScores.push({
+      _id: "s-successor",
+      mpInternalId: "successor",
+      wahlperiode: WP,
+      month: null,
+      totalScore: 0,
+      areaInputs: {
+        months: 14 / 30.4375,
+        speakWords: 900,
+        rapporteurships: 1,
+        chair: false,
+        initCredit: 2,
+        initOdd: 2,
+        initEven: 0,
+        monthsOdd: 14 / 30.4375,
+        monthsEven: 0,
+        votesCast: 2,
+        votesEligible: 2,
+      },
+    })
+    return tables
+  }
+
+  type Scored = Row & {
+    totalScore: number
+    areaScores: { rank: number | null; inReference: boolean; areas: unknown[] }
+  }
+
+  test("a member under six months gets percentiles but no exact rank", async () => {
+    const { ctx, tables } = writable(withSuccessor())
+    const result = await finalise(ctx, { wahlperiode: WP, month: null })
+    const byId = new Map(tables.activityScores.map((row) => [row.mpInternalId, row as Scored]))
+    const successor = byId.get("successor") as Scored
+    expect(successor.totalScore).toBeGreaterThan(0)
+    expect(successor.areaScores.areas.length).toBeGreaterThan(0)
+    expect(successor.areaScores.rank).toBeNull()
+    // The fixture's 3-month newcomer is under the floor too.
+    expect((byId.get("newcomer") as Scored).areaScores.rank).toBeNull()
+    // Ranks count only the members above the floor, and start at 1.
+    const ranks = [...byId.values()].flatMap((row) =>
+      row.areaScores?.rank != null ? [row.areaScores.rank] : [],
+    )
+    expect(Math.min(...ranks)).toBe(1)
+    expect(result.rankedCount).toBe(ranks.length)
+    expect(ranks).toHaveLength(26) // 24 backbenchers, the minister, lone
+  })
+
+  test("the home boards and the score boards leave them out and count them", async () => {
+    const { ctx, tables } = writable(withSuccessor())
+    await finalise(ctx, { wahlperiode: WP, month: null })
+    tables.dissentTallies = []
+    const home = handlerOf<object, Array<{ mpInternalId: string }>>(getRankings)
+    const top = await home(ctx, { wahlperiode: WP, month: null, limit: 50, sittingOnly: true })
+    expect(top.map((row) => row.mpInternalId)).not.toContain("successor")
+    expect(top.map((row) => row.mpInternalId)).not.toContain("newcomer")
+
+    const metric = handlerOf<
+      object,
+      { rows: Array<{ mpInternalId: string; rank: number }>; lowExposure: number }
+    >(getMetricRankings)
+    const board = await metric(ctx, { wahlperiode: WP, month: null, metric: "totalScore" })
+    expect(board.rows.map((row) => row.mpInternalId)).not.toContain("successor")
+    expect(board.lowExposure).toBe(2)
+    // A raw count cannot be inflated by a short tenure: that board keeps them.
+    const speeches = await metric(ctx, { wahlperiode: WP, month: null, metric: "speechCount" })
+    expect(speeches.lowExposure).toBe(0)
+  })
+})
+
+describe("rising this month", () => {
+  test("a previous month not yet on the percentile scale is not differenced", async () => {
+    const tables = fixture()
+    for (const row of [...tables.activityScores]) {
+      // Last month: finalised before ENG-368, absolute totals and no areas.
+      tables.activityScores.push({
+        ...row,
+        _id: `${row._id}-prev`,
+        month: "2026-10",
+        totalScore: 400,
+        areaInputs: undefined,
+      })
+      tables.activityScores.push({ ...row, _id: `${row._id}-cur`, month: "2026-11" })
+    }
+    const { ctx } = writable(tables)
+    await finalise(ctx, { wahlperiode: WP, month: "2026-11" })
+    const rising = handlerOf<object, { rows: Array<{ change: number }>; notComparable: number }>(
+      getRisingRankings,
+    )
+    const board = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
+    expect(board.rows).toHaveLength(0)
+    expect(board.notComparable).toBeGreaterThan(0)
+
+    // Once the previous month is finalised too, both are on one scale.
+    for (const row of tables.activityScores) {
+      if (row.month === "2026-10")
+        row.areaInputs = tables.activityScores.find(
+          (other) => other._id === String(row._id).replace("-prev", "-cur"),
+        )?.areaInputs
+    }
+    await finalise(ctx, { wahlperiode: WP, month: "2026-10" })
+    const after = await rising(ctx, { wahlperiode: WP, month: "2026-11", previousMonth: "2026-10" })
+    expect(after.notComparable).toBe(0)
+    expect(after.rows.length).toBeGreaterThan(0)
+    for (const row of after.rows) expect(Math.abs(row.change)).toBeLessThanOrEqual(100)
   })
 })
 

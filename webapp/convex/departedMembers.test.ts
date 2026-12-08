@@ -70,6 +70,17 @@ function score(id: string, wahlperiode: number, totalScore: number, month: strin
       committees: breakdown,
       billSponsorships: breakdown,
     },
+    // Finalised on the percentile scale (ENG-368), which the rising board
+    // requires of both months before it differences them.
+    areaScores: {
+      areas: [{ area: "speaking", weight: 1, percentile: totalScore, raw: 0 }],
+      initiatives: null,
+      office: null,
+      inReference: true,
+      rank: 1,
+      rankedCount: 1,
+      provisional: false,
+    },
   }
 }
 

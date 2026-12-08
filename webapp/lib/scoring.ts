@@ -577,7 +577,8 @@ export type ScoringMember = {
   inReference: boolean
   /** Shown as a badge; keeps the member off the least-active board. */
   office: OfficeMark
-  /** Counts towards the exact rank (sitting members of a running period). */
+  /** Counts towards the exact rank: compared (sitting, in a running period)
+   * and at or above the exposure floor the reference uses. */
   ranked: boolean
 }
 
