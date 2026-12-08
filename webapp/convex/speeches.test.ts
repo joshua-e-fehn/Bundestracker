@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { segmentKey, staleSegments } from "./speeches"
+import type { Validator } from "convex/values"
+import schema, { speechInput } from "./schema"
+import { segmentKey, speechDoc, staleSegments } from "./speeches"
 
 /**
  * The delete half of re-ingesting an amended protocol (ENG-310).
@@ -37,5 +39,43 @@ describe("staleSegments", () => {
     expect(segmentKey("bt-1", null)).not.toBe(segmentKey("bt-1", 0))
     const withNull = [{ mpInternalId: "bt-1", speechIndex: null }]
     expect(staleSegments(withNull, [segmentKey("bt-1", 0)])).toEqual(withNull)
+  })
+})
+
+/**
+ * ENG-362 / ENG-364: two columns added to a populated table.
+ *
+ * Both must be optional — the rows already in production lack them, and a
+ * required column on a populated table fails the whole deploy, which neither
+ * `tsc` nor these tests would otherwise notice. And both must reach the read
+ * validator, or `getSpeechesByMP` and `getSpeechesBySitting` 500 on the first
+ * re-ingested row (the `activityEvents.test.ts` outage, for this table).
+ */
+describe("the speech segment tags", () => {
+  // Convex surfaces neither `.fields` nor `.isOptional` in its public types,
+  // hence the casts (same helper shape as convex/mps.test.ts).
+  type Field = { isOptional?: string }
+  const fieldsOf = (validator: unknown): Record<string, Field> =>
+    ((validator as { fields?: Record<string, Validator<unknown>> }).fields ??
+      validator) as unknown as Record<string, Field>
+
+  test("zuProtokoll and segmentKind are optional on the write shape", () => {
+    const fields = fieldsOf(speechInput)
+    expect(fields.zuProtokoll?.isOptional).toBe("optional")
+    expect(fields.segmentKind?.isOptional).toBe("optional")
+  })
+
+  test("the pre-existing speech columns keep their validators", () => {
+    // Narrowing any of these would reject rows already stored.
+    for (const field of ["mpInternalId", "protocolDate", "wahlperiode", "sitzungnr"]) {
+      expect(fieldsOf(speechInput)[field]?.isOptional).toBe("required")
+    }
+  })
+
+  test("the read validator declares every stored field", () => {
+    const stored = Object.keys(fieldsOf(schema.tables.speeches.validator))
+    const declared = new Set(Object.keys(fieldsOf(speechDoc)))
+    expect(stored).toContain("segmentKind")
+    expect(stored.filter((field) => !declared.has(field))).toEqual([])
   })
 })
