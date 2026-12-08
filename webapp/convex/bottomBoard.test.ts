@@ -238,13 +238,9 @@ describe("office holders and the Präsidium (ENG-369)", () => {
           ...row,
           totalScore: 1,
           areaScores: {
-            areas: [],
-            initiatives: null,
-            office: row.mpInternalId === "scholz" ? "government" : "praesidium",
+            ...computed(1),
             inReference: false,
-            rank: null,
-            rankedCount: 10,
-            provisional: false,
+            office: row.mpInternalId === "scholz" ? "government" : "praesidium",
           },
         }
       : row,

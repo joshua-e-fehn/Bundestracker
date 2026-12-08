@@ -207,6 +207,9 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
   // Boards ranking by the activity score leave out members below its exposure
   // floor (ENG-368) — a rate over a fortnight in office is mostly noise.
   const lowExposure = result !== undefined && "lowExposure" in result ? result.lowExposure : 0
+  // ...and members whose score is not computed yet (`hasComputedScore`). The
+  // rising board folds them into `notComparable` instead.
+  const uncomputed = result !== undefined && "uncomputed" in result ? result.uncomputed : 0
   // The rising board differences only months both on the percentile scale.
   const notComparable = risingResult?.notComparable ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -369,6 +372,12 @@ export function Rankings({ wahlperiode }: { wahlperiode: number }) {
       {lowExposure > 0 ? (
         <p className="text-muted-foreground text-xs">
           {t("rankings.lowExposureExcluded", { count: lowExposure })}
+        </p>
+      ) : null}
+
+      {uncomputed > 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {t("rankings.uncomputedExcluded", { count: uncomputed })}
         </p>
       ) : null}
 

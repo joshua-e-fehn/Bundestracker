@@ -342,6 +342,8 @@ const de = {
     "{count} ausgeschiedene(s) Mandat(e) nicht im Vergleich: Wer während der laufenden Wahlperiode ausgeschieden ist, hat seine Werte nur bis zum Ausscheiden gesammelt und wird nicht mit den amtierenden Abgeordneten verglichen. Profil und Werte bleiben erhalten — im Abgeordnetenverzeichnis über den Filter „Status“.",
   "rankings.lowExposureExcluded":
     "{count} Mandat(e) ohne Platz: weniger als sechs Monate im Amt in der Wahlperiode (bei Monatswerten: weniger als der halbe Monat). Jeder Bereich ist eine Rate je Monat im Amt — über wenige Wochen gemessen ist sie vor allem Zufall. Die Werte stehen im Profil.",
+  "rankings.uncomputedExcluded":
+    "{count} Mandat(e) ohne Platz: Für diesen Zeitraum ist noch kein Wert auf der Perzentil-Skala berechnet. Ein fehlender Wert ist keine Null — sie erscheinen weder oben noch unten.",
   "rankings.risingNotComparable":
     "{count} Mandat(e) ohne Vergleich: Für diesen oder den Vormonat liegt noch kein Wert auf der Perzentil-Skala vor.",
   "rankings.noPreviousMonth":
@@ -2696,6 +2698,8 @@ const en: Dictionary = {
     "{count} departed mandate(s) not compared: a member who left during the running electoral period only accumulated activity until they left, so they are not compared with sitting members. Their profile and figures remain — find them in the member directory with the “Status” filter.",
   "rankings.lowExposureExcluded":
     "{count} mandate(s) not ranked: under six months in office in the electoral period (for a month: under half the month). Every area is a rate per month in office, and over a few weeks it is mostly chance. The figures remain on the profile.",
+  "rankings.uncomputedExcluded":
+    "{count} mandate(s) not ranked: no score on the percentile scale has been computed for this period yet. A missing score is not a zero — they appear at neither end.",
   "rankings.risingNotComparable":
     "{count} mandate(s) not compared: this month or the previous one has no score on the percentile scale yet.",
   "rankings.noPreviousMonth":
