@@ -1,21 +1,36 @@
-import { v } from "convex/values"
-// Aliased so the exported mutation below can be `computeScore` — the name the
-// pipeline and the cron call it by — without shadowing the pure function it
-// delegates to.
+import { type Infer, v } from "convex/values"
+import { partyFor } from "../lib/parties"
 import {
-  computeScore as applyWeights,
-  DEFAULT_WEIGHTS,
-  type ScoreInputs,
-  type ScoreWeights,
+  type AreaInputs,
+  DEFAULT_AREA_WEIGHTS,
+  daysInOffice,
+  elapsedDaysInMonth,
+  finaliseAreaScores,
+  isFullCommitteeChair,
+  isOddMonth,
+  computeScore as legacyBreakdown,
+  MIN_FRAKTION_REFERENCE,
+  MIN_REFERENCE_MONTH_SHARE,
+  MIN_REFERENCE_MONTHS,
+  MONTH_DAYS,
+  type OfficeMark,
+  PROVISIONAL_MONTHS,
+  type ScoringMember,
 } from "../lib/scoring"
-import { fullDataBasis, rankedMandateIds } from "../lib/tenure"
+import { fullDataBasis, periodRunning, rankedMandateIds, scoringWindow } from "../lib/tenure"
 import type { Doc } from "./_generated/dataModel"
 import { internalMutation, type MutationCtx, type QueryCtx, query } from "./_generated/server"
 import { activityDates } from "./activities"
-import { committeeCount } from "./committees"
+import { committeeSeats } from "./committees"
 import { pageLimit, upsertRow, withId } from "./lib/ingest"
 import { mpLabel, periodRoster, photoFields, requireMandate } from "./mps"
-import { activityScoreInput, scoreBreakdown } from "./schema"
+import {
+  activityScoreDerived,
+  activityScoreInput,
+  areaScores,
+  areaWeights as areaWeightsValidator,
+  scoreBreakdown,
+} from "./schema"
 import { speechDates } from "./speeches"
 import { ballotDates, voteTallyByMonth } from "./votes"
 
@@ -29,8 +44,23 @@ import { ballotDates, voteTallyByMonth } from "./votes"
  *
  * One row per (MP, Wahlperiode, month), `month` being `YYYY-MM` or **null for
  * the whole period** — the monthly rows feed the contribution graph, the null
- * row is the total the rankings sort on. Both come from the same computation,
- * so they cannot disagree the way a cached total and its parts can.
+ * row is the total the rankings sort on.
+ *
+ * ## Two phases (ENG-368)
+ *
+ * `totalScore` is a weighted mean of four area percentiles, and a percentile
+ * needs the whole roster. So scoring is split:
+ *
+ *  1. `recomputeScores` — batched by MP — gathers each member's raw counts for
+ *     the period and one month and stores them as `areaInputs` (plus the legacy
+ *     count columns). It never touches `totalScore` on an existing row.
+ *  2. `finaliseScores` — one transaction per (period, window) — reads every
+ *     row's `areaInputs`, computes the reference, percentiles, the reliability
+ *     shrinkage of initiatives, totals and exact ranks, writes `totalScore` and
+ *     `areaScores`, and freezes the period's parameters in `scoreParameters`.
+ *
+ * The nightly sweep and the pipeline's `scores` command run both, phase 2 only
+ * after phase 1 has covered the roster.
  *
  * Three limits on what a score claims are structural and no weighting removes
  * them (named ballots only; committee work for the current period only; words,
@@ -42,6 +72,7 @@ import { ballotDates, voteTallyByMonth } from "./votes"
 const activityScoreDoc = v.object({
   id: v.id("activityScores"),
   ...activityScoreInput,
+  ...activityScoreDerived,
   createdAt: v.number(),
   updatedAt: v.number(),
 })
@@ -94,142 +125,199 @@ export function monthWindow(month: string | null): { from: string; to: string } 
 // --- computation ----------------------------------------------------------
 
 /**
- * The measured activity behind one score row, before weights are applied.
+ * The measured activity behind one score row: the raw counts the legacy
+ * columns display, and the percentile score's phase-1 inputs (`AreaInputs`).
  *
- * Named because two things now produce one: a window read from the database, and
- * the same window narrowed in memory from a wider one already read. Keeping them
- * one type is what makes `gatherWindow` and `narrow` interchangeable at the call
- * site, and therefore what makes the month row and the period row provably the
+ * Named because two things produce one — a window read from the database, and
+ * the same window narrowed in memory from a wider one already read — and
+ * keeping them one type is what makes the month row and the period row the
  * same computation over different date bounds.
  */
 type Gathered = {
-  inputs: ScoreInputs
+  counts: {
+    motions: number
+    speechWords: number
+    questions: number
+    reports: number
+    committees: number
+    billSponsorships: number
+  }
   speechCount: number
   participation: { cast: number; eligible: number }
+  area: AreaInputs
 }
+
+type PeriodRows = Awaited<ReturnType<typeof gatherPeriod>>
 
 /**
  * One MP's raw rows for a whole period — read **once**, then narrowed per window.
  *
- * ## Why the period rather than the window
+ * Reading the period once and slicing costs what the period total alone used
+ * to: `recomputeScores` writes the month and the period row, and the month's
+ * window is inside the period's. Each read is period-scoped by its index
+ * (`voteRecordScopeFields` in convex/schema.ts, `speechDates`).
  *
- * `recomputeScores` writes two rows per member when a month is given: the month,
- * and the period total. Those were two independent gathers over windows where
- * one strictly contains the other, so every source table was read twice and the
- * month's rows were read a second time as part of the period's. The period read
- * is the larger of the two and contains the smaller, so reading it once and
- * slicing costs exactly what the total alone used to.
- *
- * That is the structural half of the fix. The other half is that each of these
- * reads is now genuinely period-scoped — see `voteRecordScopeFields` in
- * convex/schema.ts and `speechVolume` — so "the period" is a bounded quantity
- * rather than a euphemism for the member's whole career.
- *
- * ## What is not read here
- *
- * `committeeCount` is per period and carries no date at all (§6.4: committee
- * membership is published for the current period only), so it is fetched once
- * and used by both rows unchanged — as it always was, since `gatherInputs` never
- * passed it a window either.
+ * Committee seats carry no activity dates; they are read once and used for the
+ * seat count and for the full-committee chair credit (ENG-368).
  *
  * The counts come from the source tables, not from `activityEvents`: the feed is
  * derived and may lag, and a score built on derived data would compound any gap
  * in it.
  */
-async function gatherPeriod(
-  ctx: QueryCtx,
-  mpInternalId: string,
-  wahlperiode: number,
-): Promise<{
-  activities: Array<{ date: string; bucket: string }>
-  speeches: Array<{ protocolDate: string; wordCount: number }>
-  ballots: Array<{ date: string; cast: boolean }>
-  committees: number
-}> {
+export async function gatherPeriod(ctx: QueryCtx, mpInternalId: string, wahlperiode: number) {
   const { from, to } = monthWindow(null)
-  const [activities, speeches, ballots, committees] = await Promise.all([
+  const [activities, speeches, ballots, seats] = await Promise.all([
     activityDates(ctx, mpInternalId, wahlperiode, from, to),
     speechDates(ctx, mpInternalId, wahlperiode, from, to),
     ballotDates(ctx, mpInternalId, wahlperiode, from, to),
-    committeeCount(ctx, mpInternalId, wahlperiode),
+    committeeSeats(ctx, mpInternalId, wahlperiode),
   ])
-  return { activities, speeches, ballots, committees }
+  return { activities, speeches, ballots, seats }
+}
+
+/** Whether a seat with optional day-level dates overlaps `[from, to]`. Seats
+ * without dates count for the whole period. End dates are exclusive. */
+function seatOverlaps(
+  seat: { startDate: string | null; endDate: string | null },
+  from: string,
+  to: string,
+): boolean {
+  if (seat.startDate !== null && seat.startDate > to) return false
+  if (seat.endDate !== null && seat.endDate <= from) return false
+  return true
 }
 
 /**
  * The gathered inputs for one window, sliced out of a period already read.
  *
- * ⚠ The arithmetic here must match what the per-source helpers do, because it
- * *is* what they do — `activityTallies` buckets and counts, `speechVolume` sums
- * `wordCount ?? 0`, `voteParticipation` counts everything but `absent` as cast.
- * The rules stay in those modules and this only re-applies them over rows they
- * returned, which is why each helper now has a `*Dates` sibling returning the
- * rows rather than the tally: one definition of "how many speeches", read from
- * one place, aggregated in two.
+ * ⚠ The rules for what counts are not here: they are in the per-source helpers
+ * (`activityDates`' bucket and credit, `speechDates`' `delivered`,
+ * `ballotDates`' `cast`/`excused`) and in lib/scoring.ts. This only aggregates
+ * the rows they returned. Bounds are inclusive on both ends, as `monthWindow`.
  *
- * Bounds are inclusive on both ends, matching `monthWindow` and the `.gte`/`.lte`
- * ranges the helpers use — a month's last day is *in* the month.
+ * `month` decides the exposure: the period row divides by days in office /
+ * 30.4375, a month row by the share of the month's elapsed days in office.
  */
-function narrow(
-  period: Awaited<ReturnType<typeof gatherPeriod>>,
-  from: string,
-  to: string,
+export function narrow(
+  period: PeriodRows,
+  span: { start: string; end: string | null } | null,
+  month: string | null,
+  asOf: string,
 ): Gathered {
+  const { from, to } = monthWindow(month)
   const tallies: Record<string, number> = {}
+  let rapporteurships = 0
+  let initCredit = 0
+  let initOdd = 0
+  let initEven = 0
   for (const row of period.activities) {
     if (row.date < from || row.date > to) continue
     tallies[row.bucket] = (tallies[row.bucket] ?? 0) + 1
+    if (row.rapporteur) rapporteurships++
+    if (row.credit > 0) {
+      initCredit += row.credit
+      if (isOddMonth(row.date)) initOdd += row.credit
+      else initEven += row.credit
+    }
   }
 
   let speechCount = 0
   let wordCount = 0
+  let speakWords = 0
   for (const row of period.speeches) {
     if (row.protocolDate < from || row.protocolDate > to) continue
     speechCount++
     wordCount += row.wordCount
+    if (row.delivered) speakWords += row.wordCount
   }
 
   let cast = 0
   let eligible = 0
+  let votesCast = 0
+  let votesEligible = 0
   for (const row of period.ballots) {
     if (row.date < from || row.date > to) continue
     eligible++
     if (row.cast) cast++
+    if (row.excused) continue
+    votesEligible++
+    if (row.cast) votesCast++
   }
 
+  const chair = period.seats.some(
+    (seat) => isFullCommitteeChair(seat) && seatOverlaps(seat, from, to),
+  )
+
+  const days = daysInOffice(span, from, to, asOf)
+  const elapsed = month === null ? 0 : elapsedDaysInMonth(month, asOf)
+  const months = month === null ? days.days / MONTH_DAYS : elapsed > 0 ? days.days / elapsed : 0
+
   return {
-    inputs: {
+    counts: {
       motions: tallies.motions ?? 0,
-      // Words, not segments — see the header note.
-      speeches: wordCount,
+      // Words, not segments — every recorded word, as the column always held.
+      // The score's speaking area reads `area.speakWords` (delivered only).
+      speechWords: wordCount,
       questions: tallies.questions ?? 0,
       reports: tallies.reports ?? 0,
-      // No ballot in the window scores as 0 rather than as a penalty for a month
-      // the Bundestag held no named vote. The distinction survives in
-      // `voteParticipationRate`, which the UI reads to decide between "0 %" and
-      // "no votes" — and which is computed from `eligible` below, not from this.
-      voteParticipation: eligible === 0 ? 0 : cast / eligible,
-      committees: period.committees,
+      committees: period.seats.length,
       billSponsorships: tallies.billSponsorships ?? 0,
     },
     speechCount,
     participation: { cast, eligible },
+    area: {
+      months,
+      speakWords,
+      rapporteurships,
+      chair,
+      initCredit,
+      initOdd,
+      initEven,
+      monthsOdd: days.odd / MONTH_DAYS,
+      monthsEven: days.even / MONTH_DAYS,
+      votesCast,
+      votesEligible,
+    },
   }
 }
 
-/** Writes one (MP, period, month) score from inputs already gathered. */
-async function storeScore(
+/**
+ * The legacy seven-component breakdown of the window's counts, under the
+ * legacy weights — still required on the table, and still what the profile
+ * panel's count bars and `dipIdentityGap` read. `totalScore` is no longer its
+ * sum: since ENG-368 it is the percentile score `finaliseScores` writes.
+ */
+function countsBreakdown(gathered: Gathered): Infer<typeof scoreBreakdown> {
+  const { counts, participation } = gathered
+  return legacyBreakdown({
+    motions: counts.motions,
+    speeches: counts.speechWords,
+    questions: counts.questions,
+    reports: counts.reports,
+    voteParticipation:
+      participation.eligible === 0 ? 0 : participation.cast / participation.eligible,
+    committees: counts.committees,
+    billSponsorships: counts.billSponsorships,
+  }).breakdown
+}
+
+/**
+ * Writes one (MP, period, month) row's phase-1 fields.
+ *
+ * `totalScore` and `areaScores` are phase 2's and are **left as they are** on
+ * an existing row: until `finaliseScores` runs for the window, the board keeps
+ * reading the last finalised score rather than a placeholder. A new row starts
+ * at 0 with no `areaScores`, which the UI renders as "not yet computed".
+ */
+async function storeInputs(
   ctx: MutationCtx,
   mpInternalId: string,
   wahlperiode: number,
   month: string | null,
   gathered: Gathered,
-  weights: ScoreWeights,
   now: number,
-): Promise<{ totalScore: number; created: boolean }> {
-  const { inputs, speechCount, participation } = gathered
-  const { totalScore, breakdown } = applyWeights(inputs, weights)
-
+): Promise<{ created: boolean }> {
+  const { counts, speechCount, participation } = gathered
   const existing = await ctx.db
     .query("activityScores")
     .withIndex("by_mpInternalId_and_wahlperiode_and_month", (q) =>
@@ -237,82 +325,73 @@ async function storeScore(
     )
     .unique()
 
-  const { created } = await upsertRow(
-    ctx,
-    "activityScores",
-    existing,
-    {
-      mpInternalId,
-      wahlperiode,
-      month,
-      motionCount: inputs.motions,
-      speechCount,
-      speechWordCount: inputs.speeches,
-      questionCount: inputs.questions,
-      reportCount: inputs.reports,
-      voteParticipationRate:
-        participation.eligible === 0 ? 0 : participation.cast / participation.eligible,
-      committeeCount: inputs.committees,
-      billSponsorshipCount: inputs.billSponsorships,
-      totalScore,
-      scoreBreakdown: breakdown,
-    },
-    now,
-    { touchUpdatedAt: true },
-  )
-  return { totalScore, created }
+  const fields = {
+    motionCount: counts.motions,
+    speechCount,
+    speechWordCount: counts.speechWords,
+    questionCount: counts.questions,
+    reportCount: counts.reports,
+    voteParticipationRate:
+      participation.eligible === 0 ? 0 : participation.cast / participation.eligible,
+    committeeCount: counts.committees,
+    billSponsorshipCount: counts.billSponsorships,
+    scoreBreakdown: countsBreakdown(gathered),
+    areaInputs: gathered.area,
+    updatedAt: now,
+  }
+  if (existing) {
+    await ctx.db.patch(existing._id, fields)
+    return { created: false }
+  }
+  await ctx.db.insert("activityScores", {
+    mpInternalId,
+    wahlperiode,
+    month,
+    totalScore: 0,
+    ...fields,
+    createdAt: now,
+  })
+  return { created: true }
 }
 
 /**
- * Computes and writes one member's score rows: the period total, and optionally
- * one month — from a single read of their period.
- *
- * Both rows come from the same `gatherPeriod`, so they cannot disagree the way
- * two independent gathers could if a row landed between them. That was already
- * the intent (convex/schema.ts: "recomputed together, so neither is ever a stale
- * sum of the other"); it is now true of the *read* and not only of the write.
+ * Phase 1 for one member: the period row, and optionally one month — from a
+ * single read of their period, so the two cannot disagree.
  */
 async function computeAndStore(
   ctx: MutationCtx,
-  mpInternalId: string,
+  mp: Pick<Doc<"mps">, "internalId" | "datesInOffice">,
   wahlperiode: number,
   month: string | null,
-  weights: ScoreWeights,
   now: number,
-): Promise<{ totalScore: number; created: boolean }> {
-  const period = await gatherPeriod(ctx, mpInternalId, wahlperiode)
-
+): Promise<{ created: boolean }> {
+  const period = await gatherPeriod(ctx, mp.internalId, wahlperiode)
+  const asOf = new Date(now).toISOString().slice(0, 10)
   if (month !== null) {
-    const window = monthWindow(month)
-    await storeScore(
+    await storeInputs(
       ctx,
-      mpInternalId,
+      mp.internalId,
       wahlperiode,
       month,
-      narrow(period, window.from, window.to),
-      weights,
+      narrow(period, mp.datesInOffice, month, asOf),
       now,
     )
   }
-
-  const whole = monthWindow(null)
-  return await storeScore(
+  return await storeInputs(
     ctx,
-    mpInternalId,
+    mp.internalId,
     wahlperiode,
     null,
-    narrow(period, whole.from, whole.to),
-    weights,
+    narrow(period, mp.datesInOffice, null, asOf),
     now,
   )
 }
 
 /**
- * Recomputes one MP's scores: the period total, and one month.
+ * Phase 1 for one MP: the period row and one month's raw inputs.
  *
- * Idempotent, which is what makes it safe as a cron target — a run that dies
- * partway leaves correct rows for the MPs it reached and stale ones for the
- * rest, and the next run fixes those without double-counting anything.
+ * Idempotent, which is what makes it safe as a cron target. The score itself
+ * is `finaliseScores`' job, because a percentile needs the whole roster.
  */
 export const computeScore = internalMutation({
   args: {
@@ -320,16 +399,11 @@ export const computeScore = internalMutation({
     wahlperiode: v.number(),
     month: v.union(v.null(), v.string()),
   },
-  returns: v.object({ totalScore: v.number(), created: v.boolean() }),
-  handler: async (ctx, args) =>
-    await computeAndStore(
-      ctx,
-      args.mpInternalId,
-      args.wahlperiode,
-      args.month,
-      DEFAULT_WEIGHTS,
-      Date.now(),
-    ),
+  returns: v.object({ created: v.boolean() }),
+  handler: async (ctx, args) => {
+    const mp = await requireMandate(ctx, args.mpInternalId, args.wahlperiode)
+    return await computeAndStore(ctx, mp, args.wahlperiode, args.month, Date.now())
+  },
 })
 
 /**
@@ -471,7 +545,7 @@ export const recomputeScores = internalMutation({
     for (const mp of slice) {
       // One call, both rows: `computeAndStore` writes the month (when asked) and
       // the period total from a single read of the member's period.
-      await computeAndStore(ctx, mp.internalId, args.wahlperiode, args.month, DEFAULT_WEIGHTS, now)
+      await computeAndStore(ctx, mp, args.wahlperiode, args.month, now)
     }
 
     // Strictly more than the slice means a member the `take` saw and this call
@@ -482,6 +556,356 @@ export const recomputeScores = internalMutation({
       scored: slice.length,
       nextCursor: hasMore ? (slice.at(-1)?.internalId ?? null) : null,
       hasMore,
+    }
+  },
+})
+
+// --- phase 2: finalise ----------------------------------------------------
+
+/** Whether a finalised score row belongs to a government office holder or a
+ * Präsidium member — who never appear on a least-active board (ENG-369). */
+export function heldOffice(row: { areaScores?: { office: OfficeMark } }): boolean {
+  return row.areaScores?.office != null
+}
+
+/**
+ * Whether a finalised score row is below the exposure floor and so has no
+ * exact rank: fewer than `MIN_REFERENCE_MONTHS` in office in the period, or
+ * less than `MIN_REFERENCE_MONTH_SHARE` of the month for a month row.
+ *
+ * Every area is a rate per month in office, so a successor sworn in a fortnight
+ * ago — or a member with one day of the month — divides a handful of records by
+ * a tiny exposure and lands at the top of the chamber. Their percentiles stay on
+ * their profile; the boards that rank by `totalScore` leave them out and count
+ * them, the way `getNormalisedRankings` treats a mandate under
+ * `MIN_TENURE_DAYS`.
+ *
+ * Read off the row rather than recomputed: phase 2 leaves `rank` null for
+ * exactly these members among the compared ones (`finaliseWindow`), and a row
+ * with no areas is "not yet computed", not "too short".
+ */
+export function belowExposureFloor(row: {
+  areaScores?: { areas: readonly unknown[]; rank: number | null }
+}): boolean {
+  return (
+    row.areaScores !== undefined && row.areaScores.areas.length > 0 && row.areaScores.rank === null
+  )
+}
+
+/**
+ * Whether a score row carries a computed percentile score: finalised, with at
+ * least one area. Every board that ranks by `totalScore` reads only these.
+ *
+ * The rest are not zeros. A row with no `areaScores` was last written before
+ * ENG-368 and holds a total on the old absolute scale, often in the hundreds —
+ * it would lead every board. A row finalised with an empty area list had no
+ * phase-1 inputs (or the window no reference) and holds a placeholder 0 — it
+ * would be named least active. Both are "not yet computed", which the boards
+ * count rather than rank.
+ */
+export function hasComputedScore(row: { areaScores?: { areas: readonly unknown[] } }): boolean {
+  return row.areaScores !== undefined && row.areaScores.areas.length > 0
+}
+
+/** Executive offices and the Präsidium, by `governmentOffices.kind`. */
+function officeMarkFor(kind: Doc<"governmentOffices">["kind"]): "government" | "praesidium" {
+  return kind.startsWith("praesidium") ? "praesidium" : "government"
+}
+
+/** A member's office during `[from, to]`, government winning over Präsidium. */
+export function officeDuring(
+  offices: ReadonlyArray<Doc<"governmentOffices">>,
+  from: string,
+  to: string,
+): OfficeMark {
+  let mark: OfficeMark = null
+  for (const office of offices) {
+    if (office.startDate > to) continue
+    if (office.endDate !== null && office.endDate <= from) continue
+    const next = officeMarkFor(office.kind)
+    if (next === "government") return next
+    mark = next
+  }
+  return mark
+}
+
+/** The grouping key for the within-Fraktion comparisons: the party key of
+ * lib/parties.ts, so a Fraktion spelled two ways is one group. `null` for a
+ * member outside every Fraktion (fraktionslos, a Gruppe such as BSW). */
+export function fraktionKey(fraktion: string): string | null {
+  const key = partyFor(fraktion).key
+  return key === "fraktionslos" || key === "unknown" ? null : key
+}
+
+/** Whether `month` lies in the first `PROVISIONAL_MONTHS` of a period that
+ * started on `periodStart`, or — for the period row — whether the period is
+ * still in its first year as of `asOf`. */
+export function isProvisional(periodStart: string | null, running: boolean, asOf: string): boolean {
+  if (!running || periodStart === null) return false
+  const start = new Date(`${periodStart}T00:00:00Z`)
+  start.setUTCMonth(start.getUTCMonth() + PROVISIONAL_MONTHS)
+  return asOf < start.toISOString().slice(0, 10)
+}
+
+const finaliseResult = v.object({
+  scored: v.number(),
+  referenceSize: v.number(),
+  rankedCount: v.number(),
+  slope: v.number(),
+  reliability: v.array(v.object({ fraktion: v.string(), value: v.number() })),
+})
+
+/**
+ * Phase 2 of the percentile score for one (period, window): reads every score
+ * row of the window and the roster, and writes `totalScore` and `areaScores`
+ * on each row plus one `scoreParameters` row.
+ *
+ * ## Why one transaction is enough
+ *
+ * The window's rows (≤ 772, WP20's roster), the roster (the same), the
+ * period's offices (~70) and at most two parameter rows: ~1 700 documents
+ * read and ≤ 773 written, against limits of 32 000 / 16 000. A month without
+ * stored period parameters finalises the period first in the same transaction
+ * — ~3 400 read, ~1 550 written — so the order the callers run in cannot
+ * leave a month on unfrozen parameters.
+ *
+ * ## Who is compared with whom
+ *
+ * The **reference** is the distribution every percentile is taken against:
+ * Fraktion members (a Fraktion of at least 10 on the roster) with at least
+ * `MIN_REFERENCE_MONTHS` in office in the period (half the month for a month
+ * row), no government office and no Präsidium seat in the window, and — while
+ * the period runs — sitting. Everyone else is scored *against* it, so office
+ * holders, departed and fraktionslos members are on the same scale without
+ * moving anyone else's percentile.
+ *
+ * The **exact rank** is among the compared members at or above the same
+ * exposure floor. Below it a member keeps their percentiles but gets `rank:
+ * null` and stays off the score boards (`belowExposureFloor`): every area is a
+ * rate per month in office, and a fortnight's rate sorts to the top.
+ *
+ * Rows without phase-1 inputs (written before ENG-368 and not yet recomputed)
+ * are set to 0 with an empty area list rather than left at their old
+ * absolute-scale total, which would sort above every percentile score. They
+ * keep their office mark, and the boards leave them out (`hasComputedScore`).
+ */
+async function finaliseWindow(
+  ctx: MutationCtx,
+  wahlperiode: number,
+  month: string | null,
+  now: number,
+): Promise<Infer<typeof finaliseResult>> {
+  const window = monthWindow(month)
+  const asOf = new Date(now).toISOString().slice(0, 10)
+  const [rows, roster, offices] = await Promise.all([
+    ctx.db
+      .query("activityScores")
+      .withIndex("by_wahlperiode_and_month_and_totalScore", (q) =>
+        q.eq("wahlperiode", wahlperiode).eq("month", month),
+      )
+      .collect(),
+    periodRoster(ctx, wahlperiode),
+    ctx.db
+      .query("governmentOffices")
+      .withIndex("by_wahlperiode", (q) => q.eq("wahlperiode", wahlperiode))
+      .collect(),
+  ])
+
+  let frozen: { reliability: Record<string, number>; slope: number } | undefined
+  if (month !== null) {
+    let period = await readParameters(ctx, wahlperiode, null)
+    if (period === null) {
+      await finaliseWindow(ctx, wahlperiode, null, now)
+      period = await readParameters(ctx, wahlperiode, null)
+    }
+    if (period !== null) {
+      frozen = {
+        reliability: Object.fromEntries(period.reliability.map((e) => [e.fraktion, e.value])),
+        slope: period.slope,
+      }
+    }
+  }
+
+  const everyone = [...roster.values()]
+  const running = periodRunning(everyone)
+  const periodStart = scoringWindow(everyone.map((mp) => mp.datesInOffice))?.from ?? null
+  const provisional = isProvisional(periodStart, running, asOf)
+  const compared = rankedMandateIds(everyone, month === null ? null : window)
+  const fraktionSize = new Map<string, number>()
+  for (const mp of everyone) {
+    const key = fraktionKey(mp.fraktion)
+    if (key !== null) fraktionSize.set(key, (fraktionSize.get(key) ?? 0) + 1)
+  }
+  const officesBy = new Map<string, Doc<"governmentOffices">[]>()
+  for (const office of offices) {
+    const list = officesBy.get(office.mpInternalId) ?? []
+    list.push(office)
+    officesBy.set(office.mpInternalId, list)
+  }
+
+  const minExposure = month === null ? MIN_REFERENCE_MONTHS : MIN_REFERENCE_MONTH_SHARE
+  const members: ScoringMember[] = []
+  const unscored: Doc<"activityScores">[] = []
+  const offices_ = new Map<string, OfficeMark>()
+  for (const row of rows) {
+    const mp = roster.get(row.mpInternalId)
+    const inputs = row.areaInputs ?? null
+    if (mp === undefined || inputs === null || inputs.months <= 0) {
+      unscored.push(row)
+      continue
+    }
+    const key = fraktionKey(mp.fraktion)
+    const office = officeDuring(officesBy.get(mp.internalId) ?? [], window.from, window.to)
+    offices_.set(row.mpInternalId, office)
+    const sitting = compared.has(mp.internalId)
+    members.push({
+      id: row.mpInternalId,
+      // Fraktionslos members and Gruppen share no reference; a key no reference
+      // member carries gives them no initiatives area (weight redistributed).
+      fraktion: key ?? `none:${mp.fraktion}`,
+      inputs,
+      inReference:
+        key !== null &&
+        (fraktionSize.get(key) ?? 0) >= MIN_FRAKTION_REFERENCE &&
+        inputs.months >= minExposure &&
+        office === null &&
+        sitting,
+      office,
+      // The exact rank needs the same minimum exposure as the reference: a
+      // rate over a fortnight is mostly noise, and would otherwise put a fresh
+      // successor at rank 1. See `belowExposureFloor`.
+      ranked: sitting && inputs.months >= minExposure,
+    })
+  }
+
+  const { scores, parameters } = finaliseAreaScores(members, { frozen })
+  const rankedCount = members.filter((m) => m.ranked).length
+  const inReference = new Map(members.map((m) => [m.id, m.inReference]))
+  const byId = new Map(rows.map((row) => [row.mpInternalId, row]))
+
+  for (const score of scores) {
+    const row = byId.get(score.id) as Doc<"activityScores">
+    await ctx.db.patch(row._id, {
+      totalScore: score.totalScore,
+      areaScores: {
+        areas: score.areas,
+        initiatives: score.initiatives,
+        office: offices_.get(score.id) ?? null,
+        inReference: inReference.get(score.id) ?? false,
+        rank: score.rank,
+        rankedCount,
+        provisional,
+      },
+    })
+  }
+  for (const row of unscored) {
+    await ctx.db.patch(row._id, {
+      totalScore: 0,
+      areaScores: {
+        areas: [],
+        initiatives: null,
+        // Kept even without inputs: `heldOffice` is what keeps a minister or a
+        // Präsidium member off the least-active boards, and an incomplete
+        // phase 1 must not be what puts them there.
+        office: officeDuring(officesBy.get(row.mpInternalId) ?? [], window.from, window.to),
+        inReference: false,
+        rank: null,
+        rankedCount,
+        provisional,
+      },
+    })
+  }
+
+  const reliability = Object.entries(parameters.reliability)
+    .map(([fraktion, value]) => ({ fraktion, value }))
+    .sort((a, b) => a.fraktion.localeCompare(b.fraktion))
+  const stored = {
+    wahlperiode,
+    month,
+    reliability,
+    slope: parameters.slope,
+    chamberRapporteurMean: parameters.chamberRapporteurMean,
+    fraktionRapporteurMean: Object.entries(parameters.fraktionRapporteurMean)
+      .map(([fraktion, value]) => ({ fraktion, value }))
+      .sort((a, b) => a.fraktion.localeCompare(b.fraktion)),
+    referenceSize: parameters.referenceSize,
+    rankedCount,
+    provisional,
+    weights: DEFAULT_AREA_WEIGHTS,
+    computedAt: now,
+  }
+  const existing = await ctx.db
+    .query("scoreParameters")
+    .withIndex("by_wahlperiode_and_month", (q) =>
+      q.eq("wahlperiode", wahlperiode).eq("month", month),
+    )
+    .unique()
+  if (existing) await ctx.db.patch(existing._id, stored)
+  else await ctx.db.insert("scoreParameters", stored)
+
+  return {
+    scored: scores.length,
+    referenceSize: parameters.referenceSize,
+    rankedCount,
+    slope: parameters.slope,
+    reliability,
+  }
+}
+
+async function readParameters(ctx: QueryCtx, wahlperiode: number, month: string | null) {
+  return await ctx.db
+    .query("scoreParameters")
+    .withIndex("by_wahlperiode_and_month", (q) =>
+      q.eq("wahlperiode", wahlperiode).eq("month", month),
+    )
+    .unique()
+}
+
+/**
+ * Phase 2: percentiles, shrinkage, totals and exact ranks for one window.
+ *
+ * Run after `recomputeScores` has walked the whole roster for the same window
+ * — the nightly sweep and the pipeline's `scores` command both do. Idempotent:
+ * it reads only stored phase-1 inputs.
+ */
+export const finaliseScores = internalMutation({
+  args: { wahlperiode: v.number(), month: v.union(v.null(), v.string()) },
+  returns: finaliseResult,
+  handler: async (ctx, args) => await finaliseWindow(ctx, args.wahlperiode, args.month, Date.now()),
+})
+
+/**
+ * The parameters behind a period's scores — what the method page publishes:
+ * r_f per Fraktion, the shrinkage slope, the reference size, whether the
+ * period is still provisional. Null before the first finalise.
+ */
+export const getScoreParameters = query({
+  args: { wahlperiode: v.number() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      wahlperiode: v.number(),
+      reliability: v.array(v.object({ fraktion: v.string(), value: v.number() })),
+      slope: v.number(),
+      referenceSize: v.number(),
+      rankedCount: v.number(),
+      provisional: v.boolean(),
+      weights: areaWeightsValidator,
+      computedAt: v.number(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const row = await readParameters(ctx, args.wahlperiode, null)
+    if (row === null) return null
+    return {
+      wahlperiode: row.wahlperiode,
+      reliability: row.reliability,
+      slope: row.slope,
+      referenceSize: row.referenceSize,
+      rankedCount: row.rankedCount,
+      provisional: row.provisional,
+      weights: row.weights,
+      computedAt: row.computedAt,
     }
   },
 })
@@ -611,6 +1035,11 @@ export const getRankings = query({
      * count scored rows through this query, and a departed member's score row
      * is still a scored row. Both home boards pass it, in both directions —
      * a departed member is not part of the comparison at either end.
+     *
+     * It also leaves out members below the exposure floor — finalised but
+     * without an exact rank (`belowExposureFloor`): a successor two weeks in
+     * office has a per-month rate that is mostly noise, and it sorts to the
+     * top. Same reason, same opt-in: not part of the comparison.
      */
     sittingOnly: v.optional(v.boolean()),
   },
@@ -628,6 +1057,9 @@ export const getRankings = query({
       ...photoFields,
       totalScore: v.number(),
       scoreBreakdown,
+      /** The four area percentiles behind `totalScore`, the office badge and
+       * the exact rank — absent until the period has been finalised. */
+      areaScores: v.optional(areaScores),
       /**
        * This MP's period-wide dissent, or null where none has been computed.
        *
@@ -676,7 +1108,16 @@ export const getRankings = query({
       for await (const row of ordered) {
         const mp = roster.get(row.mpInternalId)
         if (mp === undefined || !eligible(mp)) continue
+        // Government office holders and the Präsidium do different work rather
+        // than less, so the least-active board never names them (ENG-369).
+        // They stay on every other board, with their badge.
+        if (args.requireFullDataBasis === true && heldOffice(row)) continue
         if (compared !== null && !compared.has(mp.internalId)) continue
+        if (compared !== null && belowExposureFloor(row)) continue
+        // A board of activity scores ranks computed scores only: an old
+        // absolute total would lead it, a placeholder 0 would be named least
+        // active (`hasComputedScore`). Both filtered reads are those boards.
+        if (!hasComputedScore(row)) continue
         rows.push(row)
         if (rows.length >= limit) break
       }
@@ -708,6 +1149,7 @@ export const getRankings = query({
         photoCredit: mp.photoCredit,
         totalScore: row.totalScore,
         scoreBreakdown: row.scoreBreakdown,
+        ...(row.areaScores !== undefined ? { areaScores: row.areaScores } : {}),
         dissent:
           tally === null ? null : { dissents: tally.dissents, ballotsCast: tally.ballotsCast },
       })
@@ -830,13 +1272,16 @@ export const getMonthlyScoresByMP = query({
         committeeCount: row?.committeeCount ?? 0,
         billSponsorshipCount: row?.billSponsorshipCount ?? 0,
         voteParticipationRate: row?.voteParticipationRate ?? 0,
-        totalScore: row?.totalScore ?? 0,
+        // A row last finalised before ENG-368 carries a total on the old
+        // absolute scale, which cannot share an axis with percentile scores:
+        // its counts stand, its score is "not computed" until recomputed.
+        totalScore: row?.areaScores !== undefined ? row.totalScore : 0,
         voteYes: votes.yes,
         voteNo: votes.no,
         voteAbstain: votes.abstain,
         voteInvalid: votes.invalid,
         voteAbsent: votes.absent,
-        scored: row !== undefined,
+        scored: row?.areaScores !== undefined,
       }
     })
   },

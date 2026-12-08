@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -1565,21 +1566,29 @@ def test_an_open_period_enumerates_no_months() -> None:
     assert months_in(None, None) == []
 
 
+class CountingLoader:
+    """Records the two scoring phases in call order."""
+
+    def __init__(self) -> None:
+        self.months: list[str | None] = []
+        self.calls: list[tuple[str, str | None]] = []
+
+    def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
+        self.months.append(month)
+        self.calls.append(("recompute", month))
+        return 1
+
+    def finalise_scores(self, wahlperiode, *, month=None):
+        self.calls.append(("finalise", month))
+        return {}
+
+    def close(self) -> None:
+        pass
+
+
 def test_scoring_a_period_walks_each_month_and_the_total() -> None:
     """`recomputeScores` writes the period total on every call, so a per-month
     pass keeps the total consistent with the months it just rewrote."""
-
-    class CountingLoader:
-        def __init__(self) -> None:
-            self.months: list[str | None] = []
-
-        def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
-            self.months.append(month)
-            return 1
-
-        def close(self) -> None:
-            pass
-
     loader = CountingLoader()
     recompute_scores(20, months=["2021-10", "2021-11"], loader=loader)
 
@@ -1588,21 +1597,121 @@ def test_scoring_a_period_walks_each_month_and_the_total() -> None:
 
 def test_scoring_with_no_months_still_recomputes_the_total() -> None:
     # The existing behaviour, unchanged: `scores --wp N` with no month.
-    class CountingLoader:
-        def __init__(self) -> None:
-            self.months: list[str | None] = []
-
-        def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
-            self.months.append(month)
-            return 1
-
-        def close(self) -> None:
-            pass
-
     loader = CountingLoader()
     recompute_scores(21, loader=loader)
 
     assert loader.months == [None]
+
+
+def test_finalise_runs_after_every_slice_period_first() -> None:
+    """Phase 2 (ENG-368) ranks a whole window, so it must see every member's
+    phase-1 inputs: no finalise before the last recompute, and the period
+    before its months, whose reliability parameters it freezes."""
+    loader = CountingLoader()
+    recompute_scores(20, months=["2021-10", "2021-11"], loader=loader)
+
+    assert loader.calls == [
+        ("recompute", "2021-10"),
+        ("recompute", "2021-11"),
+        ("finalise", None),
+        ("finalise", "2021-10"),
+        ("finalise", "2021-11"),
+    ]
+
+
+def test_finalise_of_the_total_alone() -> None:
+    loader = CountingLoader()
+    recompute_scores(21, loader=loader)
+
+    assert loader.calls == [("recompute", None), ("finalise", None)]
+
+
+def test_finalise_posts_one_window() -> None:
+    """Phase 2 of the percentile score is one request per window (ENG-368)."""
+    import httpx
+
+    from tests.test_pipeline_load import recording_loader
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"scored": 630, "referenceSize": 572})
+
+    loader, seen = recording_loader(handler)
+
+    assert loader.finalise_scores(21, month="2026-11")["referenceSize"] == 572
+    assert seen[0].url.path.endswith("/api/pipeline/scores/finalise")
+    assert json.loads(seen[0].content) == {"wahlperiode": 21, "month": "2026-11"}
+
+
+def _score_period_script():
+    """`scripts/score-period.py`, imported by path — its name has a hyphen."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "score-period.py"
+    spec = importlib.util.spec_from_file_location("score_period", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("short_month", ["2021-11", None])
+def test_a_short_backfill_finalises_nothing(monkeypatch, short_month) -> None:
+    """A window phase 1 left short must not be finalised: percentiles and the
+    frozen r_f/b would come off a mix of fresh, stale and missing inputs and
+    overwrite the scores already published. A month whose slices raised and a
+    month that read back fewer rows than the roster both count as short."""
+    script = _score_period_script()
+    finalised: list[str | None] = []
+
+    class FakeScorer:
+        def __init__(self, wahlperiode, workers) -> None:
+            pass
+
+        def month(self, month, roster):
+            if short_month is None and month == "2021-11":
+                raise RuntimeError("slice failed")
+            return len(roster)
+
+        def finalise(self, month):
+            finalised.append(month)
+            return {}
+
+    roster = ["a", "b", "c"]
+    monkeypatch.setattr(script, "Scorer", FakeScorer)
+    monkeypatch.setattr(script, "roster_ids", lambda wp: roster)
+    monkeypatch.setattr(
+        script, "scored_rows", lambda wp, month: 2 if month == short_month else len(roster)
+    )
+    monkeypatch.setattr(script, "months_in", lambda start, end: ["2021-10", "2021-11"])
+    monkeypatch.setattr(sys, "argv", ["score-period.py", "--wp", "20"])
+
+    assert script.main() == 1
+    assert finalised == []
+
+
+def test_a_complete_backfill_finalises_the_period_then_each_month(monkeypatch) -> None:
+    script = _score_period_script()
+    finalised: list[str | None] = []
+
+    class FakeScorer:
+        def __init__(self, wahlperiode, workers) -> None:
+            pass
+
+        def month(self, month, roster):
+            return len(roster)
+
+        def finalise(self, month):
+            finalised.append(month)
+            return {}
+
+    monkeypatch.setattr(script, "Scorer", FakeScorer)
+    monkeypatch.setattr(script, "roster_ids", lambda wp: ["a", "b"])
+    monkeypatch.setattr(script, "scored_rows", lambda wp, month: 2)
+    monkeypatch.setattr(script, "months_in", lambda start, end: ["2021-10", "2021-11"])
+    monkeypatch.setattr(sys, "argv", ["score-period.py", "--wp", "20"])
+
+    assert script.main() == 0
+    assert finalised == [None, "2021-10", "2021-11"]
 
 
 # --- committee referrals (GAP-030) ---------------------------------------

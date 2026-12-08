@@ -1,4 +1,5 @@
 import { type ObjectType, v } from "convex/values"
+import { isDelivered } from "../lib/scoring"
 import type { Doc } from "./_generated/dataModel"
 import { internalMutation, type MutationCtx, type QueryCtx, query } from "./_generated/server"
 import {
@@ -281,7 +282,7 @@ export async function speechDates(
   wahlperiode: number,
   from: string,
   to: string,
-): Promise<Array<{ protocolDate: string; wordCount: number }>> {
+): Promise<Array<{ protocolDate: string; wordCount: number; delivered: boolean }>> {
   const rows = await ctx.db
     .query("speeches")
     .withIndex("by_mpInternalId_and_wahlperiode_and_protocolDate", (q) =>
@@ -292,7 +293,14 @@ export async function speechDates(
         .lte("protocolDate", to),
     )
     .collect()
-  return rows.map((row) => ({ protocolDate: row.protocolDate, wordCount: row.wordCount ?? 0 }))
+  // `delivered` is what the percentile score counts (ENG-368): a zu Protokoll
+  // or §31 text was never spoken. A row from before ENG-364 lacks the flag and
+  // counts as delivered — `isDelivered` in lib/scoring.ts.
+  return rows.map((row) => ({
+    protocolDate: row.protocolDate,
+    wordCount: row.wordCount ?? 0,
+    delivered: isDelivered(row),
+  }))
 }
 
 // --- public queries -------------------------------------------------------

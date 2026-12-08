@@ -2538,6 +2538,11 @@ def recompute_scores(
     plus the period total, so a backfill's older months would otherwise stay at
     zero until something touched them.
 
+    Two phases (ENG-368): `scores/recompute` stores each member's raw inputs
+    slice by slice, then `scores/finalise` turns one window's inputs into
+    percentiles and totals in one transaction. Every finalise runs after all
+    of phase 1, period first.
+
     `months` rescores a list of them in one pass — what a backfill of a closed
     period needs, since every one of its months is historical and the nightly
     sweep will never revisit any of them. The profile trend graphs read exactly
@@ -2558,6 +2563,11 @@ def recompute_scores(
         scored = 0
         for target in targets:
             scored += client.recompute_scores(wahlperiode, month=target)
+        # Phase 2 (ENG-368): percentiles need every member's inputs, so the
+        # windows are finalised only once phase 1 has covered all of them —
+        # the period first, because each month reuses its frozen r_f and b.
+        for target in [None, *(t for t in targets if t is not None)]:
+            client.finalise_scores(wahlperiode, month=target)
         logger.info(
             "Recomputed %d scores for WP%d across %d month(s)", scored, wahlperiode, len(targets)
         )

@@ -136,7 +136,52 @@ export const sweepSlice = internalMutation({
         month: args.month,
         cursor: nextCursor,
       })
+      return null
     }
+    // Phase 1 has reached the end of the roster: every row of the window now
+    // carries fresh raw inputs, so the percentiles can be taken (ENG-368).
+    // Scheduled rather than run inline, so the finalise — which reads the whole
+    // window — gets its own transaction budget. The period row goes first,
+    // because a month reuses its frozen r_f and b.
+    await ctx.scheduler.runAfter(0, internal.scoreSweep.finaliseSweep, {
+      wahlperiode: args.wahlperiode,
+      month: args.month,
+    })
+    return null
+  },
+})
+
+/**
+ * The sweep's phase 2: the period row, then the month the sweep scored.
+ *
+ * Two transactions rather than one — each window's finalise reads ~1 700
+ * documents and writes ~700, and keeping them apart keeps either far from the
+ * limits even for WP20's 772-row roster.
+ */
+export const finaliseSweep = internalMutation({
+  args: { wahlperiode: v.number(), month: v.union(v.null(), v.string()) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.runMutation(internal.activityScores.finaliseScores, {
+      wahlperiode: args.wahlperiode,
+      month: null,
+    })
+    if (args.month !== null) {
+      await ctx.scheduler.runAfter(0, internal.scoreSweep.finaliseMonth, {
+        wahlperiode: args.wahlperiode,
+        month: args.month,
+      })
+    }
+    return null
+  },
+})
+
+/** The month half of `finaliseSweep`, in its own transaction. */
+export const finaliseMonth = internalMutation({
+  args: { wahlperiode: v.number(), month: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.runMutation(internal.activityScores.finaliseScores, args)
     return null
   },
 })

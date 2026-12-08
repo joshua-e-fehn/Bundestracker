@@ -1,4 +1,5 @@
 import { type Infer, v } from "convex/values"
+import { isStatutoryLeave } from "../lib/scoring"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
 import {
@@ -1569,7 +1570,7 @@ export async function ballotDates(
   wahlperiode: number,
   from: string,
   to: string,
-): Promise<Array<{ date: string; cast: boolean }>> {
+): Promise<Array<{ date: string; cast: boolean; excused: boolean }>> {
   const records = await periodVoteRecords(ctx, mpInternalId, wahlperiode, from, to)
   return records.map((record) => ({
     // Non-null by the index range: `date` is a bound of the query that returned
@@ -1578,6 +1579,9 @@ export async function ballotDates(
     // real one and so falls outside every window a caller narrows to.
     date: record.date ?? "",
     cast: record.vote !== "absent",
+    // Statutory leave (`gesetzlicher Mutterschutz`): the percentile score drops
+    // the ballot from numerator and denominator (ENG-368, report §3.4).
+    excused: isStatutoryLeave(record.remark),
   }))
 }
 
