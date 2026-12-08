@@ -363,6 +363,19 @@ class ConvexLoader:
             "committee-referrals", "referrals", payloads, unit="committee referrals"
         )
 
+    def upsert_dossiers(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
+        """Covered procedures, as observed (ENG-371). Unscored — see
+        webapp/convex/dossiers.ts for why this read model is not scoring's."""
+        return self.post_batches("dossiers", "dossiers", payloads, unit="dossiers")
+
+    def upsert_dossier_events(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
+        """Dated outcome events — filed, recommended, decided, promulgated."""
+        return self.post_batches("dossier-events", "events", payloads, unit="dossier events")
+
+    def upsert_dossier_roles(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
+        """Named roles on covered dossiers — signatory or rapporteur."""
+        return self.post_batches("dossier-roles", "roles", payloads, unit="dossier roles")
+
     def upsert_vote_explanations(self, payloads: Sequence[dict[str, Any]]) -> BatchResult:
         """`Erklärung nach § 31 GO-BT` — a member's declared reason for a vote."""
         return self.post_batches(

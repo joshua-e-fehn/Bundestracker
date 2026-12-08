@@ -719,6 +719,7 @@ class Pipeline:
         stage = report.stage("committee-referrals")
         since = self._window(STREAM_REFERRALS, since)
         result = BatchResult("committee referrals")
+        dossier_events = BatchResult("dossier events")
         positions = 0
         named = 0
         seen: list[datetime] = []
@@ -733,6 +734,15 @@ class Pipeline:
             )
             if payloads:
                 result.merge(self.loader.upsert_committee_referrals(payloads))
+
+            # The covered dossiers' dated outcome events ride the same walk
+            # (ENG-371) — a decision is a `Vorgangsposition` too, so a second
+            # pass through the WAF would buy nothing (§2.6).
+            event_payloads = list(
+                transform.dossier_event_payloads(batch, wahlperiode=self.wahlperiode)
+            )
+            if event_payloads:
+                dossier_events.merge(self.loader.upsert_dossier_events(event_payloads))
 
             # Accumulated as the steps stream past rather than by keeping them:
             # only the `(sitting, tally) → Vorgang` entry is wanted, and holding
@@ -797,6 +807,7 @@ class Pipeline:
         stage.notes.append(
             f"{named} named-vote steps indexed by (sitting, tally) for the ballot join"
         )
+        stage.notes.append(str(dossier_events))
         self.state.advance(self.wahlperiode, STREAM_REFERRALS, seen, ceiling=self.started_at)
 
     # -- stage 5: activities ----------------------------------------------
@@ -827,6 +838,7 @@ class Pipeline:
         questions = BatchResult("questions")
         events = BatchResult("feed events")
         explanations = BatchResult("vote explanations")
+        roles = BatchResult("dossier roles")
         seen: list[datetime] = []
         # Activities *received* from DIP, before the roster crosswalk skips
         # any. Counted separately from `result.written` because the drift
@@ -865,10 +877,15 @@ class Pipeline:
             if explanation_payloads:
                 explanations.merge(self.loader.upsert_vote_explanations(explanation_payloads))
 
+            role_payloads = list(transform.dossier_role_payloads(batch, resolver))
+            if role_payloads:
+                roles.merge(self.loader.upsert_dossier_roles(role_payloads))
+
         stage.result = result
         stage.notes.append(str(questions))
         stage.notes.append(str(events))
         stage.notes.append(str(explanations))
+        stage.notes.append(str(roles))
         if result.skipped:
             stage.notes.append(
                 f"{result.skipped} activities name a DIP person with no roster match — "
@@ -932,8 +949,17 @@ class Pipeline:
         payloads: list[dict[str, Any]] = []
         seen: list[datetime] = []
 
+        dossiers: list[dict[str, Any]] = []
+        promulgations: list[dict[str, Any]] = []
         for vorgang in self.dip.iter_vorgaenge(self.wahlperiode, updated_since=since):
             seen.append(vorgang.aktualisiert)
+            # Before the `datum` check below: a dossier's status and gazette
+            # entry are worth keeping whether or not DIP dated the procedure
+            # (ENG-371), and the documented-outcomes rows need no date of it.
+            dossier = transform.dossier_payload(vorgang)
+            if dossier is not None:
+                dossiers.append(dossier)
+                promulgations.extend(transform.promulgation_event_payloads(vorgang))
             if vorgang.datum is None:
                 # No date, and the schema requires one. Skipped rather than
                 # backdated: a motion filed under a guessed date sorts into the
@@ -949,6 +975,10 @@ class Pipeline:
         if motions:
             stage.result = self.loader.upsert_motions(motions)
             stage.notes.append(f"{len(payloads)} records deduplicated to {len(motions)} motions")
+        if dossiers:
+            stage.notes.append(str(self.loader.upsert_dossiers(dossiers)))
+        if promulgations:
+            stage.notes.append(str(self.loader.upsert_dossier_events(promulgations)))
 
         # Only for motions this run actually wrote: `upsertMotionSponsors`
         # throws when the motion is absent, and an activity can reference a
@@ -1836,6 +1866,100 @@ def backfill_vote_vorgang(
     return totals
 
 
+#: The DIP `f.vorgangstyp` values the documented-outcomes backfill asks for —
+#: the covered types, as a repeated filter (DIP ORs them).
+DOSSIER_VORGANGSTYPEN = tuple(transform.DOSSIER_AREAS)
+
+
+def backfill_dossier_outcomes(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Fill the documented-outcomes read model for one period (ENG-371).
+
+    The daily sync fills it going forward — roles ride the activity stage,
+    events the referral walk, dossiers and promulgations the Vorgang walk — so
+    this is the one-off for what was ingested *before* those stages wrote it.
+    Three sequential walks, each filtered to the covered dossier types so it
+    reads a fraction of the period rather than all of it:
+
+    1. `/aktivitaet` (Drucksache only) → named roles. WP21: 63 069 records,
+       ~631 pages (measured 2026-12-08).
+    2. `/vorgang` → dossier status and promulgations. WP21: 4 466, ~45 pages.
+    3. `/vorgangsposition` → dated events. WP21: 10 468, ~105 pages.
+
+    ~781 requests for WP21, all through the shared pacer (§2.6). Nothing else is
+    written: no roster re-post, no activities, motions or feed events, and no
+    watermark moves — this is not the daily sync and must not shorten its
+    window. The roster is *read* (Stammdaten + DIP `/person`, ~58 requests) to
+    resolve DIP person ids; every Convex write is an idempotent upsert, so a run
+    that dies is re-run.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run, full=True)
+    report = RunReport(wahlperiode, "backfill-dossier-outcomes")
+    marks_before = dict(run.state.watermarks)
+    filters = {"f.vorgangstyp": list(DOSSIER_VORGANGSTYPEN)}
+    try:
+        stage = report.stage("dossier-roles")
+        dump = run.stammdaten.fetch()
+        resolver = MPResolver(dump, wahlperiode, quarantine=run.state.quarantine)
+        resolver.link_dip_persons(run.dip.iter_personen(wahlperiode))
+        run.resolver = resolver
+
+        roles = BatchResult("dossier roles")
+        for batch in _batched(
+            run.dip.iter_aktivitaeten(wahlperiode, **{"f.dokumentart": "Drucksache"}, **filters),
+            STREAM_BATCH,
+        ):
+            payloads = list(transform.dossier_role_payloads(batch, resolver))
+            if payloads:
+                roles.merge(run.loader.upsert_dossier_roles(payloads))
+        stage.result = roles
+
+        _guard(report, "dossiers", lambda: _backfill_dossiers(run, report, filters))
+        _guard(report, "dossier-events", lambda: _backfill_dossier_events(run, report, filters))
+    except Exception as error:  # the first stage has no `_guard`: it builds the resolver
+        logger.exception("Stage dossier-roles failed")
+        report.stages[0].error = str(error)
+    finally:
+        # Untouched by design, but restored all the same: a stage here that
+        # learns to advance a mark would otherwise quietly shorten the daily
+        # sync's window.
+        run.state.watermarks = marks_before
+        _finish(run, report, owned=owned)
+    return report
+
+
+def _backfill_dossiers(run: Pipeline, report: RunReport, filters: dict[str, Any]) -> None:
+    stage = report.stage("dossiers")
+    dossiers: list[dict[str, Any]] = []
+    promulgations: list[dict[str, Any]] = []
+    for vorgang in run.dip.iter_vorgaenge(run.wahlperiode, **filters):
+        dossier = transform.dossier_payload(vorgang)
+        if dossier is None:
+            continue
+        dossiers.append(dossier)
+        promulgations.extend(transform.promulgation_event_payloads(vorgang))
+    stage.result = run.loader.upsert_dossiers(dossiers)
+    stage.notes.append(str(run.loader.upsert_dossier_events(promulgations)))
+
+
+def _backfill_dossier_events(run: Pipeline, report: RunReport, filters: dict[str, Any]) -> None:
+    stage = report.stage("dossier-events")
+    result = BatchResult("dossier events")
+    for batch in _batched(
+        run.dip.iter_vorgangspositionen(run.wahlperiode, **filters), STREAM_BATCH
+    ):
+        payloads = list(transform.dossier_event_payloads(batch, wahlperiode=run.wahlperiode))
+        if payloads:
+            result.merge(run.loader.upsert_dossier_events(payloads))
+    stage.result = result
+
+
 def repair_vote_sources(
     wahlperiode: int,
     *,
@@ -2108,6 +2232,7 @@ __all__ = [
     "RunReport",
     "StageReport",
     "backfill",
+    "backfill_dossier_outcomes",
     "init",
     "recompute_scores",
     "repair_vote_sources",

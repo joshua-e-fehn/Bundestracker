@@ -53,6 +53,7 @@ from bundestrack.models.dip import (
     Aktivitaet,
     Beschlussfassung,
     Drucksache,
+    Fundstelle,
     Vorgang,
     Vorgangsposition,
 )
@@ -1314,6 +1315,317 @@ def motion_sponsor_payloads(
     return [
         {key: value for key, value in group.items() if key != "_seen"} for group in grouped.values()
     ]
+
+
+# --- documented contributions and outcomes (ENG-371) ------------------------
+#
+# An unscored read model, kept apart from scoring on purpose: research
+# (report-impact.md §2, §6) found no fair per-MP "impact" number — 0 of 25
+# coalition and 0 of 267 government bills name a single author — so what is
+# shown is a documented *role* beside a dated *outcome*, and nothing here is
+# ever summed, ranked or weighted. Every value below is copied from DIP; the
+# only judgement made is which decision record is about the dossier itself.
+
+#: Dossier types the section covers, and the profile filter each belongs to.
+#: Passed to DIP as a repeated `f.vorgangstyp` by the backfill, so the keys are
+#: the API's own spellings.
+DOSSIER_AREAS: dict[str, str] = {
+    "Gesetzgebung": "legislative",
+    "Antrag": "legislative",
+    "Kleine Anfrage": "oversight",
+    "Große Anfrage": "oversight",
+}
+
+#: The `aktivitaetsart` that evidences a *named signature* on each dossier
+#: type's own initiating paper. Exact pairs, not "any activity on the dossier":
+#: an `Antrag` activity under a bill's procedure is some other paper (an
+#: Entschließungsantrag, say), and labelling it "co-signed the bill" would
+#: assert a role the record does not show.
+_SIGNATURE_KINDS: dict[str, str] = {
+    "Gesetzgebung": "gesetzentwurf",
+    "Antrag": "antrag",
+    "Kleine Anfrage": "kleine anfrage",
+    "Große Anfrage": "große anfrage",
+}
+
+#: Rapporteurs are recorded on committee reports, which exist for bills and
+#: motions. An inquiry has no report and so no rapporteur.
+_RAPPORTEUR_TYPES = frozenset({"Gesetzgebung", "Antrag"})
+
+#: The initiating paper of each covered type, as `/vorgangsposition` names it.
+_FILED_POSITIONS = frozenset({"Antrag", "Gesetzentwurf", "Kleine Anfrage", "Große Anfrage"})
+
+#: Decision tenors that are about *something other than the dossier's own
+#: proposal* — an amendment, a resolution tabled alongside, a procedural
+#: motion, a change of referral, a Bundesrat step. Each is a real decision, and
+#: none of them is this dossier's outcome: an opposition amendment rejected on
+#: a bill that then passes must not read as "bill rejected".
+_FOREIGN_DECISIONS = (
+    "änderungsantrag",
+    "entschließung",
+    "geschäftsordnung",
+    "überweisungsbeschluss",
+    "absetzung",
+    "wahlvorschlag",
+    "stellungnahme",
+    "vermittlungsausschuss",
+    "zurückverweisung",
+    "einwendungen",
+)
+
+
+def classify_decision(tenor: str | None, note: str | None) -> str | None:
+    """A plenary `beschlusstenor` → what it says about the dossier, or None.
+
+    ## The distinction this exists for
+
+    A motion can end in an *adopted* decision that defeats it: the chamber
+    adopts the committee's recommendation **to reject** the motion. DIP writes
+    that as `Ablehnung der Vorlage` with the remark `Annahme der
+    Beschlussempfehlung auf Ablehnung` (WP21 `322800`), and a rule that looked
+    for "Annahme" anywhere would publish a defeated motion as a success. So:
+
+    - a tenor that is itself about the recommendation is never read as the
+      motion's adoption — `recommendationAdopted` claims only what it says, and
+      `rejectedOnRecommendation` when the record names the rejection;
+    - rejection is tested before adoption, as `outcomeTone` does in
+      webapp/lib/vote-outcomes.ts, for the same reason;
+    - anything unrecognised is None — no `yes > no` style inference.
+
+    `adoptedAmended` (`Annahme in Ausschussfassung`, `… in geänderter Fassung`)
+    is kept apart from `adopted` because the text passed is not the text filed.
+    """
+    # `casefold`, not `lower`: it folds `ß` to `ss`, so the needles are folded
+    # the same way rather than trusted to be spelled in their folded form.
+    folded = (clean_text(tenor) or "").casefold()
+    if not folded or any(needle.casefold() in folded for needle in _FOREIGN_DECISIONS):
+        return None
+    remark = (clean_text(note) or "").casefold()
+    rejecting = "ablehnung" in folded or "abgelehnt" in folded
+    if "beschlussempfehlung" in folded:
+        if rejecting or "ablehnung" in remark:
+            return "rejectedOnRecommendation"
+        return "recommendationAdopted"
+    if rejecting:
+        return "rejectedOnRecommendation" if "beschlussempfehlung" in remark else "rejected"
+    if "ausschussfassung" in folded or "geänderter fassung".casefold() in folded:
+        return "adoptedAmended"
+    if "annahme" in folded or "angenommen" in folded or "zustimmung" in folded:
+        return "adopted"
+    if folded.startswith("überweisung"):
+        return "referred"
+    return None
+
+
+def _paper_event_kind(position: Vorgangsposition) -> str | None:
+    """Which dated paper event a Drucksache step is, if it is one we show."""
+    if position.dokumentart != "Drucksache":
+        return None
+    kind = clean_text(position.vorgangsposition) or ""
+    if kind in _FILED_POSITIONS:
+        return "filed"
+    if kind.startswith("Beschlussempfehlung"):
+        return "recommendation"
+    if kind == "Antwort":
+        return "answer"
+    return None
+
+
+def _event(
+    vorgang_id: str,
+    wahlperiode: int,
+    key: str,
+    kind: str,
+    when: date,
+    fundstelle: Fundstelle | None,
+    **fields: Any,
+) -> Payload:
+    """One `dossierEvents` row, every nullable column present (convention 1)."""
+    return {
+        "dipVorgangId": vorgang_id,
+        "wahlperiode": wahlperiode,
+        "eventKey": key,
+        "kind": kind,
+        "date": when.isoformat(),
+        "stage": None,
+        "tenor": None,
+        "outcome": None,
+        "note": None,
+        "documentNumber": clean_text(fundstelle.dokumentnummer if fundstelle else None),
+        "targetDocuments": None,
+        "sourceUrl": clean_text(fundstelle.pdf_url if fundstelle else None),
+        "gazetteReference": None,
+        **fields,
+    }
+
+
+def dossier_event_payloads(
+    positions: Iterable[Vorgangsposition], *, wahlperiode: int
+) -> Iterator[Payload]:
+    """Procedure steps → the dated events of the covered dossiers.
+
+    Events, not a status: a dossier's `beratungsstand` is a mutable label that
+    DIP overwrites, where a decision taken on a date stays taken. So each step
+    yields what happened on it — filed, recommendation published, government
+    answer published, plenary decision — keyed by the step's own id, and the
+    profile reads the sequence rather than a success flag.
+
+    `wahlperiode` is a parameter for the reason `committee_referral_payloads`
+    gives: `/vorgangsposition` carries none.
+
+    Bundesrat steps are skipped: the client sends `f.zuordnung=BT`, and this
+    repeats the filter because a promulgated law's *Bundestag* passage is the
+    chamber this site reports on; the gazette entry comes from the Vorgang.
+    """
+    for position in positions:
+        if position.vorgangstyp not in DOSSIER_AREAS or position.zuordnung != "BT":
+            continue
+        stage = clean_text(position.vorgangsposition)
+        kind = _paper_event_kind(position)
+        if kind is not None:
+            yield _event(
+                position.vorgang_id,
+                wahlperiode,
+                f"pos:{position.id}",
+                kind,
+                position.datum,
+                position.fundstelle,
+                stage=stage,
+            )
+        claimed: dict[str, int] = {}
+        for beschluss in position.beschlussfassung:
+            outcome = classify_decision(
+                beschluss.beschlusstenor, beschluss.abstimm_ergebnis_bemerkung
+            )
+            if outcome is None:
+                continue
+            targets = clean_text(beschluss.dokumentnummer)
+            # Keyed by step and target paper, not by tenor or list position: a
+            # corrected tenor must overwrite the row it corrects rather than
+            # leave the old wording beside it, and DIP's array order is not a
+            # promise. Two kept decisions on one target in one step — not
+            # observed — get an ordinal rather than overwriting each other.
+            base = f"pos:{position.id}:decision:{targets or ''}"
+            ordinal = claimed.get(base, 0)
+            claimed[base] = ordinal + 1
+            yield _event(
+                position.vorgang_id,
+                wahlperiode,
+                base if ordinal == 0 else f"{base}:{ordinal}",
+                "decision",
+                position.datum,
+                position.fundstelle,
+                stage=stage,
+                tenor=clean_text(beschluss.beschlusstenor),
+                outcome=outcome,
+                note=clean_text(beschluss.abstimm_ergebnis_bemerkung),
+                targetDocuments=targets,
+            )
+
+
+def dossier_payload(vorgang: Vorgang) -> Payload | None:
+    """A covered procedure → its `dossiers` row; None for any other type.
+
+    `status` is DIP's `beratungsstand` **as observed**, stored for display and
+    never read as an outcome: `Verabschiedet` is not `Verkündet`, and the
+    dated events are what the profile sentence is built from.
+    """
+    if vorgang.vorgangstyp not in DOSSIER_AREAS:
+        return None
+    return {
+        "dipVorgangId": vorgang.id,
+        "wahlperiode": vorgang.wahlperiode,
+        "vorgangstyp": vorgang.vorgangstyp,
+        "title": require_text(vorgang.titel, f"Vorgang {vorgang.id}"),
+        "status": clean_text(vorgang.beratungsstand),
+        "initiative": [text for text in (clean_text(i) for i in vorgang.initiative) if text],
+        "date": iso(vorgang.datum),
+        "sourceUpdatedAt": vorgang.aktualisiert.isoformat(),
+    }
+
+
+def promulgation_event_payloads(vorgang: Vorgang) -> Iterator[Payload]:
+    """`Vorgang.verkuendung[]` → a `promulgation` event per gazette entry.
+
+    Dated by `verkuendungsdatum` only. An entry without one is skipped rather
+    than dated by the signing (`ausfertigungsdatum`) or the Vorgang's own
+    `datum`, which is not a decision timestamp at all (report-impact §6).
+    """
+    if vorgang.vorgangstyp not in DOSSIER_AREAS:
+        return
+    for entry in vorgang.verkuendung:
+        if entry.verkuendungsdatum is None:
+            continue
+        reference = clean_text(entry.fundstelle)
+        yield _event(
+            vorgang.id,
+            vorgang.wahlperiode,
+            f"verkuendung:{reference or entry.verkuendungsdatum.isoformat()}",
+            "promulgation",
+            entry.verkuendungsdatum,
+            None,
+            sourceUrl=clean_text(entry.pdf_url),
+            gazetteReference=reference,
+        )
+
+
+def _dossier_role(aktivitaetsart: str, vorgangstyp: str) -> str | None:
+    kind = aktivitaetsart.strip().casefold()
+    if _SIGNATURE_KINDS.get(vorgangstyp) == kind:
+        return "signatory"
+    if kind == "berichterstattung" and vorgangstyp in _RAPPORTEUR_TYPES:
+        return "rapporteur"
+    return None
+
+
+def dossier_role_payloads(
+    aktivitaeten: Iterable[Aktivitaet], resolver: MPResolver
+) -> Iterator[Payload]:
+    """Activities → the named roles MPs hold on covered dossiers.
+
+    The same `vorgangsbezug` link `activities.vorgangId` stores, but **every**
+    listed procedure rather than the first: one committee report routinely
+    covers a bill and the motions debated with it (21/629 → 322244, 322276,
+    322316), and the rapporteur is named on all of them. DIP caps the list at
+    four (§3.4); `linksTruncated` says when it did, so the profile can say the
+    association may be incomplete instead of implying it is not.
+
+    Only a named person record counts. Nothing here fills a corporate filing
+    (a Fraktion or the Bundesregierung, with no named authors) with a guessed
+    MP, and a chair or speaker is never a fallback for a missing sponsor.
+    """
+    for aktivitaet in aktivitaeten:
+        if aktivitaet.dokumentart != "Drucksache":
+            continue
+        internal = resolver.from_dip_person_id(aktivitaet.person_id)
+        if internal is None:
+            continue
+        truncated = aktivitaet.vorgangsbezug_anzahl > len(aktivitaet.vorgangsbezug)
+        fundstelle = aktivitaet.fundstelle
+        seen: set[str] = set()
+        for bezug in aktivitaet.vorgangsbezug:
+            role = _dossier_role(aktivitaet.aktivitaetsart, bezug.vorgangstyp)
+            if role is None or bezug.id in seen:
+                continue
+            seen.add(bezug.id)
+            yield {
+                "dipAktivitaetId": aktivitaet.id,
+                "dipVorgangId": bezug.id,
+                "mpInternalId": internal,
+                "wahlperiode": aktivitaet.wahlperiode,
+                "role": role,
+                "area": DOSSIER_AREAS[bezug.vorgangstyp],
+                # The dossier's type and title ride on the role, so a role whose
+                # Vorgang has not been fetched yet still renders as what it is.
+                "vorgangstyp": bezug.vorgangstyp,
+                "title": clean_text(bezug.titel) or bezug.id,
+                "aktivitaetsart": aktivitaet.aktivitaetsart,
+                "date": aktivitaet.datum.isoformat(),
+                "documentNumber": clean_text(fundstelle.dokumentnummer if fundstelle else None),
+                "documentType": clean_text(fundstelle.drucksachetyp if fundstelle else None),
+                "sourceUrl": clean_text(fundstelle.pdf_url if fundstelle else None),
+                "linksTruncated": truncated,
+            }
 
 
 # --- the unified feed -----------------------------------------------------
