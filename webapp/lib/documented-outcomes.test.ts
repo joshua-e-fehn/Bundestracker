@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { type OutcomeEvent, outcomeLine, roleKey } from "@/lib/documented-outcomes"
+import { mergeEntries, type OutcomeEvent, outcomeLine, roleKey } from "@/lib/documented-outcomes"
 import { t } from "@/lib/i18n"
 
 /**
@@ -140,5 +140,20 @@ describe("the copy", () => {
     }
     // The one data-bound import is the documented-outcomes query.
     expect(source.match(/api\.\w+\.\w+/g)).toEqual(["api.dossiers.getDocumentedOutcomes"])
+  })
+})
+
+describe("mergeEntries", () => {
+  test("a dossier split across two pages is one entry, in its first place", () => {
+    const pages = [
+      { dipVorgangId: "a", roles: ["rapporteur-2026"] },
+      { dipVorgangId: "b", roles: ["signatory"] },
+      // Next page: the same dossier's older role, then a new one.
+      { dipVorgangId: "a", roles: ["signatory-2025"] },
+      { dipVorgangId: "c", roles: ["signatory"] },
+    ]
+    const merged = mergeEntries(pages)
+    expect(merged.map((e) => e.dipVorgangId)).toEqual(["a", "b", "c"])
+    expect(merged[0].roles).toEqual(["rapporteur-2026", "signatory-2025"])
   })
 })

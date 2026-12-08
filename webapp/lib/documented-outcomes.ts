@@ -172,3 +172,31 @@ export function outcomeLine(vorgangstyp: string, events: OutcomeEvent[]): Outcom
 
 /** The filter chip values, in display order. */
 export const DOCUMENTED_AREAS: readonly DossierArea[] = ["legislative", "oversight"]
+
+/**
+ * Accumulated pages → one entry per dossier.
+ *
+ * The query groups an MP's roles by dossier within a page, but the cursor runs
+ * over roles, so a dossier whose roles straddle a page boundary arrives twice.
+ * Two cards for one dossier would read as two contributions; this folds the
+ * later one's roles into the first, which is already in place in the list, and
+ * keeps everything else from the first (the dossier and its events are the
+ * same rows either way).
+ */
+export function mergeEntries<T extends { dipVorgangId: string; roles: readonly unknown[] }>(
+  entries: readonly T[],
+): T[] {
+  const merged: T[] = []
+  const at = new Map<string, number>()
+  for (const entry of entries) {
+    const index = at.get(entry.dipVorgangId)
+    if (index === undefined) {
+      at.set(entry.dipVorgangId, merged.length)
+      merged.push(entry)
+    } else {
+      const first = merged[index]
+      merged[index] = { ...first, roles: [...first.roles, ...entry.roles] }
+    }
+  }
+  return merged
+}

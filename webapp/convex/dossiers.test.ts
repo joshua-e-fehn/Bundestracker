@@ -95,16 +95,23 @@ const taxBill: Row = {
 }
 
 type Result = {
-  entries: Array<{
+  page: Array<{
     dipVorgangId: string
     status: string | null
     roles: Array<{ role: string }>
     events: Array<Record<string, unknown>>
   }>
-  hasMore: boolean
+  isDone: boolean
+  continueCursor: string
 }
-type Args = { mpInternalId: string; wahlperiode: number; area?: string; limit?: number }
-const run = handlerOf<Args, Result>(getDocumentedOutcomes)
+type PageOpts = { numItems: number; cursor: string | null }
+type Args = { mpInternalId: string; wahlperiode: number; area?: string; paginationOpts: PageOpts }
+const query = handlerOf<Args, Result>(getDocumentedOutcomes)
+/** The handler, on a first page of the default size unless a test says otherwise. */
+const run = (
+  ctx: Parameters<typeof query>[0],
+  args: Omit<Args, "paginationOpts"> & { paginationOpts?: PageOpts },
+) => query(ctx, { paginationOpts: { numItems: DEFAULT_ENTRIES, cursor: null }, ...args })
 
 describe("the read models describe every stored column", () => {
   test("an event carries every column of the dossierEvents table", () => {
@@ -121,9 +128,9 @@ describe("the read models describe every stored column", () => {
       dossierEvents: [event("322244", "pos:671196:decision:21/323, 21/629")],
     })
     const result = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
-    expect(result.entries).toHaveLength(1)
+    expect(result.page).toHaveLength(1)
     const declared = fieldsOf(documentedEntry)
-    for (const entry of result.entries) {
+    for (const entry of result.page) {
       expect(Object.keys(entry).sort()).toEqual(declared)
       for (const stored of entry.events) {
         expect(Object.keys(stored).sort()).toEqual(fieldsOf(dossierEventDoc))
@@ -158,9 +165,9 @@ describe("getDocumentedOutcomes", () => {
         event("322244", "pos:671196:decision:21/323, 21/629"),
       ],
     })
-    const { entries, hasMore } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
-    expect(hasMore).toBe(false)
-    const [entry] = entries
+    const { page, isDone } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
+    expect(isDone).toBe(true)
+    const [entry] = page
     expect(entry.status).toBe("Verkündet")
     expect(entry.roles.map((r) => r.role)).toEqual(["rapporteur"])
     expect(entry.events.map((e) => e.kind)).toEqual(["decision", "decision", "promulgation"])
@@ -175,18 +182,17 @@ describe("getDocumentedOutcomes", () => {
       dossiers: [],
       dossierEvents: [],
     })
-    const { entries } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
-    expect(entries).toHaveLength(1)
-    expect(entries[0].status).toBeNull()
-    expect(entries[0].events).toEqual([])
+    const { page } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
+    expect(page).toHaveLength(1)
+    expect(page[0].status).toBeNull()
+    expect(page[0].events).toEqual([])
   })
 
   test("an MP with no named role gets an empty list, not an error", async () => {
     const { ctx } = recordingCtx({ dossierRoles: [], dossiers: [], dossierEvents: [] })
-    expect(await run(ctx, { mpInternalId: "bt-nobody", wahlperiode: 21 })).toEqual({
-      entries: [],
-      hasMore: false,
-    })
+    const { page, isDone } = await run(ctx, { mpInternalId: "bt-nobody", wahlperiode: 21 })
+    expect(page).toEqual([])
+    expect(isDone).toBe(true)
   })
 
   test("the role read is bounded by member, period and page", async () => {
@@ -194,14 +200,14 @@ describe("getDocumentedOutcomes", () => {
       role(`a${i}`, `v${i}`, { date: `2026-01-${String(i + 1).padStart(2, "0")}` }),
     )
     const { ctx, cost } = recordingCtx({ dossierRoles: roles, dossiers: [], dossierEvents: [] })
-    const { entries, hasMore } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
+    const { page, isDone } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21 })
 
     const [roleRead, ...joins] = cost.reads
     expect(roleRead.table).toBe("dossierRoles")
     expect(roleRead.eq.map((b) => b.field)).toEqual(["mpInternalId", "wahlperiode"])
-    expect(roleRead.take).toBe(DEFAULT_ENTRIES + 1)
-    expect(entries).toHaveLength(DEFAULT_ENTRIES)
-    expect(hasMore).toBe(true)
+    expect(roleRead.take).toBe(DEFAULT_ENTRIES)
+    expect(page).toHaveLength(DEFAULT_ENTRIES)
+    expect(isDone).toBe(false)
     // Two keyed reads per dossier, the events one bounded by a take.
     expect(joins).toHaveLength(DEFAULT_ENTRIES * 2)
     for (const read of joins) {
@@ -220,22 +226,50 @@ describe("getDocumentedOutcomes", () => {
       dossiers: [],
       dossierEvents: [],
     })
-    const { entries } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21, area: "oversight" })
+    const { page } = await run(ctx, { mpInternalId: BECK, wahlperiode: 21, area: "oversight" })
     expect(cost.reads[0].index).toBe("by_mpInternalId_and_wahlperiode_and_area_and_date")
-    expect(entries.map((e) => e.dipVorgangId)).toEqual(["v2"])
+    expect(page.map((e) => e.dipVorgangId)).toEqual(["v2"])
   })
 
   test("a caller cannot widen the page past the ceiling", async () => {
     const { ctx, cost } = recordingCtx({ dossierRoles: [], dossiers: [], dossierEvents: [] })
-    await run(ctx, { mpInternalId: BECK, wahlperiode: 21, limit: 10_000 })
-    expect(cost.reads[0].take).toBe(MAX_ENTRIES + 1)
+    await run(ctx, {
+      mpInternalId: BECK,
+      wahlperiode: 21,
+      paginationOpts: { numItems: 10_000, cursor: null },
+    })
+    expect(cost.reads[0].take).toBe(MAX_ENTRIES)
+  })
+
+  test("the cursor reaches every role past the page ceiling", async () => {
+    // The most active WP21 members hold well over MAX_ENTRIES roles (185 Kleine
+    // Anfragen for one). A ceiling on a growing `limit` used to strand them:
+    // "load more" stayed offered and returned the same hundred rows.
+    const total = MAX_ENTRIES * 2 + 5
+    const roles = Array.from({ length: total }, (_, i) => role(`a${i}`, `v${i}`))
+    const tables = { dossierRoles: roles, dossiers: [], dossierEvents: [] }
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let step = 0; step < 10; step++) {
+      const { ctx } = recordingCtx(tables)
+      const result = await run(ctx, {
+        mpInternalId: BECK,
+        wahlperiode: 21,
+        paginationOpts: { numItems: 10_000, cursor },
+      })
+      seen.push(...result.page.map((e) => e.dipVorgangId))
+      if (result.isDone) break
+      cursor = result.continueCursor
+    }
+    expect(seen).toHaveLength(total)
+    expect(new Set(seen).size).toBe(total)
   })
 
   test("returns no total — a count would be the first step to a ranking", () => {
     const returns = JSON.parse(
       (getDocumentedOutcomes as unknown as { exportReturns: () => string }).exportReturns(),
     ) as { value: Record<string, unknown> }
-    expect(Object.keys(returns.value).sort()).toEqual(["entries", "hasMore"])
+    expect(Object.keys(returns.value).sort()).toEqual(["continueCursor", "isDone", "page"])
   })
 })
 

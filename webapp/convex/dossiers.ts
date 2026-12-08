@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server"
 import { type ObjectType, v } from "convex/values"
 import type { Doc } from "./_generated/dataModel"
 import { internalMutation, type MutationCtx, query } from "./_generated/server"
@@ -132,9 +133,10 @@ export const upsertDossierRoles = internalMutation({
 
 // --- the profile query ----------------------------------------------------
 
-/** Roles per page by default, and the most a caller may ask for. Each role
- * costs one dossier read and one bounded events read, so the ceiling is a read
- * budget, not a display preference. */
+/** Roles per page by default, and the most one page may hold. Each role costs
+ * one dossier read and one bounded events read, so the ceiling is a read
+ * budget per page, not a cap on how far back a reader can go — the cursor
+ * reaches every role. */
 export const DEFAULT_ENTRIES = 20
 export const MAX_ENTRIES = 100
 
@@ -202,9 +204,15 @@ export function orderEvents<T extends { date: string; eventKey: string }>(events
 /**
  * One MP's documented roles in one period, each with its dossier's outcomes.
  *
- * Public and unauthenticated like every profile read. Bounded three ways: the
- * role read takes `limit + 1` from an index fixed on `(mp, period[, area])`,
- * and each dossier costs one keyed read plus at most `MAX_EVENTS_PER_DOSSIER`.
+ * Public and unauthenticated like every profile read. Paged with a cursor over
+ * `(mp, period[, area], date)`, newest first, so "load more" reaches the
+ * oldest role however many there are — the most active WP21 members hold well
+ * over a hundred. A page is at most `MAX_ENTRIES` roles, and each dossier on
+ * it costs one keyed read plus at most `MAX_EVENTS_PER_DOSSIER`.
+ *
+ * A dossier is grouped within a page; one whose roles straddle a page boundary
+ * arrives as two entries, which `mergeEntries` in lib/documented-outcomes.ts
+ * joins on the client as the pages accumulate.
  *
  * No total is returned on purpose. A count of an MP's roles would be the first
  * step to a ranking this section exists not to have, and it would be read as a
@@ -215,15 +223,23 @@ export const getDocumentedOutcomes = query({
     mpInternalId: v.string(),
     wahlperiode: v.number(),
     area: v.optional(dossierArea),
-    limit: v.optional(v.number()),
+    paginationOpts: paginationOptsValidator,
   },
-  returns: v.object({ entries: v.array(documentedEntry), hasMore: v.boolean() }),
+  returns: v.object({
+    page: v.array(documentedEntry),
+    isDone: v.boolean(),
+    continueCursor: v.string(),
+  }),
   handler: async (ctx, args) => {
-    // `pageLimit` for the NaN/undefined handling, then this query's own,
-    // tighter ceiling: each entry costs two further reads.
-    const limit = Math.min(MAX_ENTRIES, pageLimit(args.limit, DEFAULT_ENTRIES))
+    // `pageLimit` for the NaN handling, then this query's own, tighter
+    // ceiling: each entry costs two further reads. The cursor fields pass
+    // through untouched.
+    const paginationOpts = {
+      ...args.paginationOpts,
+      numItems: Math.min(MAX_ENTRIES, pageLimit(args.paginationOpts.numItems, DEFAULT_ENTRIES)),
+    }
     const area = args.area
-    const rows =
+    const result =
       area === undefined
         ? await ctx.db
             .query("dossierRoles")
@@ -231,7 +247,7 @@ export const getDocumentedOutcomes = query({
               q.eq("mpInternalId", args.mpInternalId).eq("wahlperiode", args.wahlperiode),
             )
             .order("desc")
-            .take(limit + 1)
+            .paginate(paginationOpts)
         : await ctx.db
             .query("dossierRoles")
             .withIndex("by_mpInternalId_and_wahlperiode_and_area_and_date", (q) =>
@@ -241,11 +257,10 @@ export const getDocumentedOutcomes = query({
                 .eq("area", area),
             )
             .order("desc")
-            .take(limit + 1)
+            .paginate(paginationOpts)
 
-    const hasMore = rows.length > limit
     const entries = []
-    for (const group of groupRoles(rows.slice(0, limit))) {
+    for (const group of groupRoles(result.page)) {
       const first = group[0]
       const dossier = await ctx.db
         .query("dossiers")
@@ -278,6 +293,9 @@ export const getDocumentedOutcomes = query({
         events: orderEvents(events).map(({ _id, _creationTime, ...event }) => event),
       })
     }
-    return { entries, hasMore }
+    // Only these three: `.paginate()` also returns `splitCursor` and
+    // `pageStatus`, which the `returns` validator does not declare and would
+    // reject (convex-returns-validator-omission).
+    return { page: entries, isDone: result.isDone, continueCursor: result.continueCursor }
   },
 })

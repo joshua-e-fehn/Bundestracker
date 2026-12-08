@@ -1,17 +1,23 @@
 "use client"
 
-import { useQuery } from "convex/react"
+import { usePaginatedQuery } from "convex/react"
 import { ExternalLinkIcon } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { CaveatNote } from "@/components/caveat-note"
 import { FilterChips } from "@/components/filter-chips"
 import { useLocale } from "@/components/providers/locale-provider"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { api } from "@/convex/_generated/api"
 import { formatDate, safeExternalUrl } from "@/lib/bundestag"
-import { DOCUMENTED_AREAS, type DossierArea, outcomeLine, roleKey } from "@/lib/documented-outcomes"
+import {
+  DOCUMENTED_AREAS,
+  type DossierArea,
+  mergeEntries,
+  outcomeLine,
+  roleKey,
+} from "@/lib/documented-outcomes"
 
-/** Dossiers per page, and how many more each "load more" asks for. */
+/** Roles per page, and how many more each "load more" asks for. */
 const PAGE = 10
 
 /**
@@ -42,14 +48,16 @@ export function MPDocumentedOutcomes({
 }) {
   const { t, locale } = useLocale()
   const [areas, setAreas] = useState<DossierArea[]>([])
-  const [limit, setLimit] = useState(PAGE)
   const area = areas[0]
-  const data = useQuery(api.dossiers.getDocumentedOutcomes, {
-    mpInternalId,
-    wahlperiode,
-    area,
-    limit,
-  })
+  // A cursor, not a growing limit: the query caps a page, so a limit raised
+  // past the cap would keep offering "load more" and return the same rows.
+  // Changing `area` changes the args, which restarts the pager.
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.dossiers.getDocumentedOutcomes,
+    { mpInternalId, wahlperiode, area },
+    { initialNumItems: PAGE },
+  )
+  const entries = useMemo(() => mergeEntries(results), [results])
 
   return (
     <Card>
@@ -67,21 +75,18 @@ export function MPDocumentedOutcomes({
           }))}
           selected={areas}
           // Single-select, like the feed's type chips: one area or all.
-          onChange={(next) => {
-            setAreas(next.slice(-1))
-            setLimit(PAGE)
-          }}
+          onChange={(next) => setAreas(next.slice(-1))}
           allLabel={t("documented.filter.all")}
           label={t("documented.filterLabel")}
         />
 
-        {data === undefined ? (
+        {status === "LoadingFirstPage" ? (
           <div className="h-24 animate-pulse rounded-md bg-muted" />
-        ) : data.entries.length === 0 ? (
+        ) : entries.length === 0 ? (
           <p className="text-muted-foreground text-sm leading-relaxed">{t("documented.empty")}</p>
         ) : (
           <ul className="flex flex-col divide-y divide-border">
-            {data.entries.map((entry) => {
+            {entries.map((entry) => {
               const outcome = outcomeLine(entry.vorgangstyp, entry.events)
               const outcomeHref = safeExternalUrl(outcome.event?.sourceUrl)
               const [latestRole] = entry.roles
@@ -140,10 +145,11 @@ export function MPDocumentedOutcomes({
           </ul>
         )}
 
-        {data?.hasMore ? (
+        {status === "CanLoadMore" || status === "LoadingMore" ? (
           <button
             type="button"
-            onClick={() => setLimit((current) => current + PAGE)}
+            disabled={status === "LoadingMore"}
+            onClick={() => loadMore(PAGE)}
             className="self-start text-sm underline underline-offset-4 hover:text-foreground"
           >
             {t("documented.showMore")}

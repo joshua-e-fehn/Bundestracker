@@ -68,7 +68,8 @@ export type RecordedRead = {
   gte?: { field: string; value: unknown }
   lte?: { field: string; value: unknown }
   gt?: { field: string; value: unknown }
-  /** `.take(n)`'s argument, or null for `.collect()`. A `.collect()` over an
+  /** `.take(n)`'s argument (or `.paginate()`'s `numItems`), or null for
+   * `.collect()`. A `.collect()` over an
    * unbounded prefix is the shape that eventually exceeds a transaction. */
   take: number | null
   /** Rows the fixture returned for this range — the documents actually read. */
@@ -177,6 +178,18 @@ export function recordingCtx(tables: Record<string, Row[]>): {
               const rows = matching().slice(0, 1)
               read.returned = rows.length
               return rows[0] ?? null
+            },
+            // `.paginate()` over the fixture: the cursor is an offset, which is
+            // enough to walk pages in a test. `take` records `numItems`, the
+            // bound a page read is held to.
+            async paginate(opts: { numItems: number; cursor: string | null }) {
+              read.take = opts.numItems
+              const all = matching()
+              const start = opts.cursor ? Number(opts.cursor) : 0
+              const page = all.slice(start, start + opts.numItems)
+              read.returned = page.length
+              const next = start + page.length
+              return { page, isDone: next >= all.length, continueCursor: String(next) }
             },
             // `.order()` does not change what is read, only the direction, so it
             // is recorded as a pass-through. A cost assertion does not depend on
