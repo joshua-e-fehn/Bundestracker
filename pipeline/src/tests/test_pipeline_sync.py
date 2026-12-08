@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -1623,6 +1624,78 @@ def test_finalise_of_the_total_alone() -> None:
     recompute_scores(21, loader=loader)
 
     assert loader.calls == [("recompute", None), ("finalise", None)]
+
+
+def _score_period_script():
+    """`scripts/score-period.py`, imported by path — its name has a hyphen."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "score-period.py"
+    spec = importlib.util.spec_from_file_location("score_period", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("short_month", ["2021-11", None])
+def test_a_short_backfill_finalises_nothing(monkeypatch, short_month) -> None:
+    """A window phase 1 left short must not be finalised: percentiles and the
+    frozen r_f/b would come off a mix of fresh, stale and missing inputs and
+    overwrite the scores already published. A month whose slices raised and a
+    month that read back fewer rows than the roster both count as short."""
+    script = _score_period_script()
+    finalised: list[str | None] = []
+
+    class FakeScorer:
+        def __init__(self, wahlperiode, workers) -> None:
+            pass
+
+        def month(self, month, roster):
+            if short_month is None and month == "2021-11":
+                raise RuntimeError("slice failed")
+            return len(roster)
+
+        def finalise(self, month):
+            finalised.append(month)
+            return {}
+
+    roster = ["a", "b", "c"]
+    monkeypatch.setattr(script, "Scorer", FakeScorer)
+    monkeypatch.setattr(script, "roster_ids", lambda wp: roster)
+    monkeypatch.setattr(
+        script, "scored_rows", lambda wp, month: 2 if month == short_month else len(roster)
+    )
+    monkeypatch.setattr(script, "months_in", lambda start, end: ["2021-10", "2021-11"])
+    monkeypatch.setattr(sys, "argv", ["score-period.py", "--wp", "20"])
+
+    assert script.main() == 1
+    assert finalised == []
+
+
+def test_a_complete_backfill_finalises_the_period_then_each_month(monkeypatch) -> None:
+    script = _score_period_script()
+    finalised: list[str | None] = []
+
+    class FakeScorer:
+        def __init__(self, wahlperiode, workers) -> None:
+            pass
+
+        def month(self, month, roster):
+            return len(roster)
+
+        def finalise(self, month):
+            finalised.append(month)
+            return {}
+
+    monkeypatch.setattr(script, "Scorer", FakeScorer)
+    monkeypatch.setattr(script, "roster_ids", lambda wp: ["a", "b"])
+    monkeypatch.setattr(script, "scored_rows", lambda wp, month: 2)
+    monkeypatch.setattr(script, "months_in", lambda start, end: ["2021-10", "2021-11"])
+    monkeypatch.setattr(sys, "argv", ["score-period.py", "--wp", "20"])
+
+    assert script.main() == 0
+    assert finalised == [None, "2021-10", "2021-11"]
 
 
 # --- committee referrals (GAP-030) ---------------------------------------
