@@ -1565,21 +1565,29 @@ def test_an_open_period_enumerates_no_months() -> None:
     assert months_in(None, None) == []
 
 
+class CountingLoader:
+    """Records the two scoring phases in call order."""
+
+    def __init__(self) -> None:
+        self.months: list[str | None] = []
+        self.calls: list[tuple[str, str | None]] = []
+
+    def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
+        self.months.append(month)
+        self.calls.append(("recompute", month))
+        return 1
+
+    def finalise_scores(self, wahlperiode, *, month=None):
+        self.calls.append(("finalise", month))
+        return {}
+
+    def close(self) -> None:
+        pass
+
+
 def test_scoring_a_period_walks_each_month_and_the_total() -> None:
     """`recomputeScores` writes the period total on every call, so a per-month
     pass keeps the total consistent with the months it just rewrote."""
-
-    class CountingLoader:
-        def __init__(self) -> None:
-            self.months: list[str | None] = []
-
-        def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
-            self.months.append(month)
-            return 1
-
-        def close(self) -> None:
-            pass
-
     loader = CountingLoader()
     recompute_scores(20, months=["2021-10", "2021-11"], loader=loader)
 
@@ -1588,21 +1596,33 @@ def test_scoring_a_period_walks_each_month_and_the_total() -> None:
 
 def test_scoring_with_no_months_still_recomputes_the_total() -> None:
     # The existing behaviour, unchanged: `scores --wp N` with no month.
-    class CountingLoader:
-        def __init__(self) -> None:
-            self.months: list[str | None] = []
-
-        def recompute_scores(self, wahlperiode, *, month=None, **kwargs):
-            self.months.append(month)
-            return 1
-
-        def close(self) -> None:
-            pass
-
     loader = CountingLoader()
     recompute_scores(21, loader=loader)
 
     assert loader.months == [None]
+
+
+def test_finalise_runs_after_every_slice_period_first() -> None:
+    """Phase 2 (ENG-368) ranks a whole window, so it must see every member's
+    phase-1 inputs: no finalise before the last recompute, and the period
+    before its months, whose reliability parameters it freezes."""
+    loader = CountingLoader()
+    recompute_scores(20, months=["2021-10", "2021-11"], loader=loader)
+
+    assert loader.calls == [
+        ("recompute", "2021-10"),
+        ("recompute", "2021-11"),
+        ("finalise", None),
+        ("finalise", "2021-10"),
+        ("finalise", "2021-11"),
+    ]
+
+
+def test_finalise_of_the_total_alone() -> None:
+    loader = CountingLoader()
+    recompute_scores(21, loader=loader)
+
+    assert loader.calls == [("recompute", None), ("finalise", None)]
 
 
 # --- committee referrals (GAP-030) ---------------------------------------

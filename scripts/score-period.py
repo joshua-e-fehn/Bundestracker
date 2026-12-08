@@ -273,6 +273,20 @@ class Scorer:
             return scored + self.slice_at(str(resume), month, size - half)
         return int(body.get("scored", 0))
 
+    def finalise(self, month: str | None) -> dict:
+        """Phase 2 of the percentile score for one window (ENG-368).
+
+        One request, one transaction: the window's rows are ranked against each
+        other, so this runs only after every slice of the window has stored its
+        inputs. Serial and after the whole period, period first — a month
+        reuses the period's frozen reliability parameters.
+        """
+        return post(
+            self.url.replace("/scores/recompute", "/scores/finalise"),
+            {"wahlperiode": self.wahlperiode, "month": month},
+            self.headers,
+        )
+
     def month(self, month: str, roster: list[str]) -> int:
         """Every slice of one month, concurrently. Returns rows written.
 
@@ -349,6 +363,22 @@ def main() -> int:
             f" (elapsed {(time.time() - started) / 60:.0f}m){flag}",
             flush=True,
         )
+
+    # Phase 2: percentiles need every member's inputs, so it runs once phase 1
+    # has covered the whole period — the period first, then each month.
+    for month in [None, *months]:
+        try:
+            result = scorer.finalise(month)
+        except (urllib.error.URLError, RuntimeError, OSError) as error:
+            print(f"  finalise {month or 'period'} FAILED: {error}", flush=True)
+            short.append(month or "period")
+            continue
+        if month is None:
+            print(
+                f"  finalised period: reference {result.get('referenceSize')}, "
+                f"r_f {result.get('reliability')}",
+                flush=True,
+            )
 
     totals = scored_rows(options.wp, None)
     print(

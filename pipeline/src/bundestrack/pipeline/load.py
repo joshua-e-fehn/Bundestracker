@@ -707,6 +707,17 @@ class ConvexLoader:
         )
         return scored
 
+    def finalise_scores(self, wahlperiode: int, *, month: str | None = None) -> dict[str, Any]:
+        """Phase 2 of the percentile score for one window (ENG-368).
+
+        Percentiles need the whole roster, so `recompute_scores` above only
+        stores each member's raw inputs; this one request then ranks the window
+        and writes every row's `totalScore`. One Convex transaction — a window
+        is at most ~800 rows. Call it for the period (`month=None`) before its
+        months: a month reuses the period's frozen reliability parameters.
+        """
+        return self.post("scores/finalise", {"wahlperiode": wahlperiode, "month": month})
+
 
 def _jittered(seconds: float) -> float:
     """Spread retries so a restarted pipeline does not re-synchronise with itself."""
