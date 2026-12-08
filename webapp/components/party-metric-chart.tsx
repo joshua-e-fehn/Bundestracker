@@ -16,7 +16,7 @@ import { useLocale } from "@/components/providers/locale-provider"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatBy, formatCount } from "@/lib/format"
 import type { Locale } from "@/lib/i18n"
-import { partyByKey, type PartyKey, partyKeyColor } from "@/lib/parties"
+import { type PartyKey, partyByKey, partyKeyColor } from "@/lib/parties"
 import {
   DEFAULT_PARTY_METRIC_ID,
   PARTY_METRICS,
@@ -71,21 +71,22 @@ export function PartyMetricChart({ parties }: { parties: readonly PartyAggregate
   /**
    * Ranked rows, in the shape recharts reads.
    *
-   * Reversed, because a vertical `BarChart` draws its first datum at the
-   * *bottom* of the y-axis. Without this the leading group would sit at the
-   * foot of the chart, which reads as the ranking running the wrong way.
+   * Kept in `rankPartiesBy`'s order, highest first: a vertical `BarChart`
+   * (`layout="vertical"`) draws its first datum at the *top* of the y-axis —
+   * recharts 3 lays the category band out top to bottom unless the axis is
+   * `reversed` (`selectYAxisRange`, `selectChartDirection`). A `.reverse()`
+   * here once put the lowest group on top, against the "highest first"
+   * subtitle. The `Cell` colours read this same array, so they stay matched.
    */
   const rows = useMemo(() => {
     const ranked = rankPartiesBy(parties, metric.field)
-    return ranked
-      .map((row) => ({
-        partyKey: row.partyKey,
-        label: partyByKey(row.partyKey).label,
-        value: row.means[metric.field],
-        scored: row.scored,
-        mandates: row.mandates,
-      }))
-      .reverse()
+    return ranked.map((row) => ({
+      partyKey: row.partyKey,
+      label: partyByKey(row.partyKey).label,
+      value: row.means[metric.field],
+      scored: row.scored,
+      mandates: row.mandates,
+    }))
   }, [parties, metric.field])
 
   const tabs = useMemo(
