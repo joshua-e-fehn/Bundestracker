@@ -3,7 +3,7 @@ import fixture from "./__fixtures__/wp21-v4.json"
 import {
   type AreaInputs,
   CHAIR_CREDIT,
-  DEFAULT_AREA_WEIGHTS,
+  DEFAULT_WEIGHTS,
   daysInOffice,
   elapsedDaysInMonth,
   finaliseAreaScores,
@@ -221,7 +221,7 @@ describe("WP21 parity with report v4 (572 backbenchers)", () => {
   test("custom weights reuse the stored init* exactly", () => {
     const { scores } = finaliseAreaScores(members(true))
     for (const s of scores.slice(0, 20)) {
-      expect(reweight(s.areas, DEFAULT_AREA_WEIGHTS)).toBe(s.totalScore)
+      expect(reweight(s.areas, DEFAULT_WEIGHTS)).toBe(s.totalScore)
     }
     const s = scores[0]
     const speakOnly = reweight(s.areas, { speaking: 1, committee: 0, initiatives: 0, voting: 0 })

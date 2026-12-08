@@ -63,7 +63,7 @@ export const vote = v.union(
  * What kind of parliamentary record an entry in the unified feed came from.
  *
  * Built from `EVENT_TYPES` in lib/taxonomy.ts rather than restated, in the same
- * spirit as `scoreWeights` below being constrained by `SCORE_COMPONENTS`: the
+ * spirit as `areaWeights` below being constrained by `SCORE_AREAS`: the
  * feed's filter chips render that list, so a kind the database accepts is a
  * kind the filter can select. Restating it here is how you get an event type
  * that exists in the data and cannot be filtered to.
@@ -171,13 +171,13 @@ export const safeDiagnostics = v.object({
 })
 
 /**
- * The seven inputs to an activity score, each weighted independently.
- *
- * Constrained by `SCORE_COMPONENTS` in lib/scoring.ts rather than restated, so
- * schema, maths and the UI's weight sliders cannot drift: a component added
- * there is a type error here until it is added to both objects below.
+ * The legacy seven-component weights a `customWeights` document saved before
+ * ENG-368 holds. Kept so those documents still validate — dropping the arm
+ * would fail the deploy on them. `resolveWeights` in lib/scoring.ts ignores
+ * the shape and falls back to the default area weights; the next save writes
+ * `areaWeights`.
  */
-export const scoreWeights = v.object({
+const legacyScoreWeights = v.object({
   motions: v.number(),
   speeches: v.number(),
   questions: v.number(),
@@ -187,15 +187,21 @@ export const scoreWeights = v.object({
   billSponsorships: v.number(),
 } satisfies Record<ScoreComponent, Validator<number>>)
 
-/** One component's contribution: what was measured, what it was multiplied by,
- * and the product. Stored rather than recomputed so a score displayed today can
- * be explained even after the default weights change. */
+/** One recorded count. `weight` and `weighted` are the legacy absolute score's:
+ * 0 on rows written since ENG-368, kept for the rows written before it. */
 const scoreComponentBreakdown = v.object({
   raw: v.number(),
   weight: v.number(),
   weighted: v.number(),
 })
 
+/**
+ * A window's seven recorded counts (lib/scoring.ts `countsBreakdown`).
+ *
+ * Required on a populated table, so it is still written on every row; the
+ * score itself is `areaScores`. `raw` is what the count columns and
+ * `dipIdentityGap` read.
+ */
 export const scoreBreakdown = v.object({
   motions: scoreComponentBreakdown,
   speeches: scoreComponentBreakdown,
@@ -206,13 +212,17 @@ export const scoreBreakdown = v.object({
   billSponsorships: scoreComponentBreakdown,
 } satisfies Record<ScoreComponent, typeof scoreComponentBreakdown>)
 
-/** Per-area weights (lib/scoring.ts `SCORE_AREAS`). */
+/** Per-area weights (lib/scoring.ts `SCORE_AREAS`) — what a signed-in user
+ * saves since ENG-368. */
 export const areaWeights = v.object({
   speaking: v.number(),
   committee: v.number(),
   initiatives: v.number(),
   voting: v.number(),
 } satisfies Record<ScoreArea, Validator<number>>)
+
+/** What `customWeights` may hold: area weights, or a legacy document. */
+export const storedWeights = v.union(areaWeights, legacyScoreWeights)
 
 /**
  * Phase-1 raw inputs of the percentile score (lib/scoring.ts `AreaInputs`).
@@ -1691,10 +1701,12 @@ const schema = defineSchema({
    */
   userPreferences: defineTable({
     userId: v.string(),
-    /** Per-component weights overriding the defaults in lib/scoring.ts. Null
-     * means "use the defaults" — distinct from a saved set that happens to
-     * match them, which must survive a change to those defaults. */
-    customWeights: v.union(v.null(), scoreWeights),
+    /** Per-area weights overriding the defaults in lib/scoring.ts. Null means
+     * "use the defaults" — distinct from a saved set that happens to match
+     * them, which must survive a change to those defaults. A document saved
+     * before ENG-368 holds the legacy seven-component shape: it validates and
+     * is ignored (`resolveWeights`). */
+    customWeights: v.union(v.null(), storedWeights),
     /** Followed MPs, as `mps.internalId` values. */
     followedMpIds: v.array(v.string()),
     preferredLocale,

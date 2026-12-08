@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { BUNDESRAT_REFERENCE, scoreEvent, scoreGroup } from "../lib/feed-scoring"
-import { DEFAULT_WEIGHTS } from "../lib/scoring"
 import {
   activityDates,
   bucketForActivity,
@@ -344,7 +343,7 @@ describe("scoreEvent — Bundesrat events (ENG-366)", () => {
         title: "Kleine Anfrage",
         referenceType: "dipAktivitaet",
       }),
-    ).toEqual({ kind: "scored", component: "questions", points: DEFAULT_WEIGHTS.questions })
+    ).toEqual({ kind: "scored", area: "initiatives", points: 1 })
   })
 
   test("a group of Bundesrat events has no total", () => {

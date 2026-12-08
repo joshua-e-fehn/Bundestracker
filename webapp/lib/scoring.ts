@@ -2,43 +2,44 @@
  * The activity score: what it counts, how it weighs it, and what it refuses to
  * claim.
  *
- * ⚠ Two scores live here during the ENG-368 transition. The first half is the
- * legacy seven-component absolute score, which the profile panel, the weight
- * sliders and the feed still render until the stacked UI change replaces them.
- * The second half is the percentile score that `totalScore` now stores.
+ * Deliberately outside `convex/`, because both sides need it: the nightly
+ * finalise step stores a score under the default weights, and a signed-in user
+ * re-weights their own view live in the browser (`userPreferences.customWeights`)
+ * from the stored area percentiles. Two implementations of one formula would
+ * drift, and the drift would look like a bug in the data.
  *
- * Deliberately outside `convex/`, because both sides need it: the daily cron
- * stores a score under the default weights, and a signed-in user re-weights
- * their own view live in the browser (`userPreferences.customWeights`) rather
- * than round-tripping per slider keystroke. Two implementations of one formula
- * would drift, and the drift would look like a bug in the data.
+ * ## The score since ENG-368
  *
- * ## What the score is not
+ * One score per MP: the weighted mean of four **area percentiles** — speaking,
+ * committee work, own initiatives, voting — each "more active than X % of the
+ * reference set", per month in office. The second half of this file is that
+ * construction. The weights are a value judgement and published as one.
  *
- * Bundestracker's premise is that every figure is backed by a Bundestag record
- * (AGENTS.md), and weighting is unavoidably editorial — some choice has to be
- * made for the default view. So it is explicit, adjustable, and shown beside
- * its components rather than presented as a verdict; that is what storing
- * `scoreBreakdown` buys.
+ * ## The recorded counts
  *
- * Three limits are structural rather than provisional, no weighting fixes
- * them, and they belong in the UI rather than only here:
+ * The first half is what survives of the old absolute score: the seven
+ * recorded counts each score row still carries (`scoreBreakdown`, the count
+ * columns), the `aktivitaetsart` bucketing that produces them, and the DIP
+ * identity check that reads them. They are displayed, not weighted.
+ *
+ * Three limits are structural, no weighting fixes them, and they belong in the
+ * UI rather than only here:
  *
  *  - **Vote participation covers named ballots only** — roughly 1 015 in the
  *    Bundestag's history (§4.4). Every other vote is a show of hands with no
  *    per-MP record in existence.
- *  - **Committee work is current-period only.** All 1 744 committee entries in
- *    the dump belong to WP21, by design (§6.4), so for an earlier period
- *    `committeeCount` is 0 because nothing was published — not because nobody
- *    sat on a committee.
- *  - **Speech volume is words, not speeches.** Question time fragments a
- *    minister's turn into dozens of replies, ranking Robert Habeck 36 speeches
- *    above Olaf Scholz for saying 25 % less (§5.2).
+ *  - **Committee seats are current-period only** (§6.4). Committee *work* is
+ *    measured by rapporteurships, which DIP publishes for every period; the
+ *    chair credit needs the seat list and so exists for the current period only.
+ *  - **Speaking is words, not speeches.** Question time fragments a minister's
+ *    turn into dozens of replies (§5.2).
  */
 
-/** The seven inputs to a score. `convex/schema.ts` builds its `scoreWeights`
- * and `scoreBreakdown` validators from this list, so adding a component here is
- * a type error there until the schema is updated too. */
+import { competitionRanks } from "./ranking"
+
+/** The seven recorded counts on a score row. `convex/schema.ts` builds its
+ * `scoreBreakdown` validator from this list. Since ENG-368 they are displayed
+ * and searched, not weighted — the score is `areaScores`. */
 export const SCORE_COMPONENTS = [
   "motions",
   "speeches",
@@ -51,56 +52,46 @@ export const SCORE_COMPONENTS = [
 
 export type ScoreComponent = (typeof SCORE_COMPONENTS)[number]
 
-export type ScoreWeights = Record<ScoreComponent, number>
-
-/** What each component measures, before weighting. */
+/** A window's seven recorded counts. */
 export type ScoreInputs = Record<ScoreComponent, number>
 
+/** The stored per-count breakdown. `weight` and `weighted` are 0 on rows
+ * written since ENG-368 and carry the old absolute score's values on rows
+ * written before it; only `raw` is read. */
 export type ScoreBreakdown = Record<
   ScoreComponent,
   { raw: number; weight: number; weighted: number }
 >
 
-/**
- * Default weights.
- *
- * The units differ by component, so these are not a ranking of what matters —
- * they are the conversion factors that put seven different measures on one
- * scale. `speeches` is per *word* and the rest are per *record*, which is why
- * it is three orders of magnitude smaller: at 0.01, a 1 500-word speech scores
- * 15, roughly one substantial debate contribution against three written
- * questions. `voteParticipation` is a 0…1 rate scaled to 100 so full
- * attendance is worth about as much as twenty questions.
- *
- * Nothing here is derived from the sources; it is a starting point the user can
- * override, which is what `customWeights` is for.
- */
-export const DEFAULT_WEIGHTS: ScoreWeights = {
-  motions: 5,
-  speeches: 0.01,
-  questions: 3,
-  reports: 4,
-  voteParticipation: 100,
-  committees: 2,
-  billSponsorships: 5,
+/** The breakdown a score row stores for its counts. */
+export function countsBreakdown(inputs: ScoreInputs): ScoreBreakdown {
+  const breakdown = {} as ScoreBreakdown
+  for (const component of SCORE_COMPONENTS) {
+    breakdown[component] = { raw: inputs[component], weight: 0, weighted: 0 }
+  }
+  return breakdown
 }
 
 /**
- * Buckets an `aktivitaetsart` — the DIP activity kind — into a score component.
+ * Buckets an `aktivitaetsart` — the DIP activity kind — into a recorded count.
  *
  * ⚠ `aktivitaetsart` is an open string, not an enum. §3.5 of the research is
  * explicit: the OpenAPI spec types it as a bare `string`, publishes no value
  * list, and offers no catalogue endpoint, and the values seen in research came
  * from a few hundred sampled records out of 80 537. So this cannot be a total
  * mapping, and the failure mode of pretending otherwise is the bad one — an
- * unrecognised value silently contributing nothing means a whole class of
- * parliamentary work vanishes from every MP's score with no error anywhere.
+ * unrecognised value silently counting nothing means a whole class of
+ * parliamentary work vanishes with no error anywhere.
  *
  * Hence `other`: unrecognised kinds are counted and surfaced (see
  * `convex/activities.ts:listUnrecognisedActivityKinds`) rather than dropped, so
  * a new activity kind shows up as a question to answer instead of as a number
  * quietly going down. Matching is substring-based and case-folded for the same
  * reason — `Rede (zu Protokoll gegeben)` should bucket with `Rede`.
+ *
+ * The percentile score does not read these buckets: its initiative credit and
+ * rapporteurships are decided per exact kind by `initiativeCredit` and
+ * `isRapporteurship` below.
  */
 export type ActivityBucket = ScoreComponent | "other"
 
@@ -130,64 +121,8 @@ export function bucketFor(aktivitaetsart: string): ActivityBucket {
   return "other"
 }
 
-/** Weights, with any missing component falling back to its default. Accepts the
- * `null` that `customWeights` stores for "no override". */
-export function resolveWeights(custom: Partial<ScoreWeights> | null | undefined): ScoreWeights {
-  if (!custom) return DEFAULT_WEIGHTS
-  const resolved = { ...DEFAULT_WEIGHTS }
-  for (const component of SCORE_COMPONENTS) {
-    const value = custom[component]
-    // `Number.isFinite` rather than `!= null`: a NaN or Infinity reaching this
-    // makes `totalScore` NaN, which then sorts unpredictably in the rankings
-    // index and cannot be fixed by any later write.
-    if (typeof value === "number" && Number.isFinite(value)) {
-      resolved[component] = value
-    }
-  }
-  return resolved
-}
-
 /**
- * The formula: a weighted sum, with every term retained.
- *
- * Linear on purpose. A curve — diminishing returns on speech volume, say —
- * would be defensible but it would also be an opinion the user cannot see, and
- * the whole point of storing `breakdown` is that a total can be taken apart.
- */
-export function computeScore(
-  inputs: ScoreInputs,
-  weights: ScoreWeights = DEFAULT_WEIGHTS,
-): { totalScore: number; breakdown: ScoreBreakdown } {
-  const breakdown = {} as ScoreBreakdown
-  let totalScore = 0
-  for (const component of SCORE_COMPONENTS) {
-    const raw = inputs[component]
-    const weight = weights[component]
-    const weighted = raw * weight
-    breakdown[component] = { raw, weight, weighted }
-    totalScore += weighted
-  }
-  // Rounded to two places: the rankings index sorts on this, and an unrounded
-  // float makes two identical scores order arbitrarily on the last bit.
-  return { totalScore: Math.round(totalScore * 100) / 100, breakdown }
-}
-
-/** Recomputes a stored total under different weights, from its own breakdown.
- * This is what the browser calls as a weight slider moves — the raw counts are
- * already in the document, so no query is needed. */
-export function rescore(
-  breakdown: ScoreBreakdown,
-  weights: ScoreWeights,
-): { totalScore: number; breakdown: ScoreBreakdown } {
-  const inputs = {} as ScoreInputs
-  for (const component of SCORE_COMPONENTS) {
-    inputs[component] = breakdown[component].raw
-  }
-  return computeScore(inputs, weights)
-}
-
-/**
- * The components fed only by DIP `/aktivitaet`, which reaches a mandate through
+ * The counts fed only by DIP `/aktivitaet`, which reaches a mandate through
  * `mps.dipPersonId` alone (pipeline `MPResolver.from_dip_person_id`). Speeches
  * join on the Stammdaten id and votes on the printed name, so neither depends
  * on the DIP crosswalk and neither belongs here.
@@ -219,8 +154,6 @@ export function dipIdentityGap(
   if (dipPersonId) return false
   return DIP_PERSON_COMPONENTS.every((component) => breakdown[component].raw === 0)
 }
-
-import { competitionRanks } from "./ranking"
 
 // ===========================================================================
 // The percentile score (ENG-368, ENG-369)
@@ -257,7 +190,7 @@ export const SCORE_AREAS = ["speaking", "committee", "initiatives", "voting"] as
 
 export type ScoreArea = (typeof SCORE_AREAS)[number]
 
-export type AreaWeights = Record<ScoreArea, number>
+export type ScoreWeights = Record<ScoreArea, number>
 
 /**
  * The default weighting: Speaking 35 · Committee work 40 · Own initiatives 20 ·
@@ -270,11 +203,37 @@ export type AreaWeights = Record<ScoreArea, number>
  * tiny differences, and the coalition attends more because the majority needs
  * it (§3.4, §4.4).
  */
-export const DEFAULT_AREA_WEIGHTS: AreaWeights = {
+export const DEFAULT_WEIGHTS: ScoreWeights = {
   speaking: 35,
   committee: 40,
   initiatives: 20,
   voting: 5,
+}
+
+/**
+ * Weights, with any missing or invalid area falling back to its default.
+ *
+ * Accepts whatever `userPreferences.customWeights` holds: `null` (no
+ * override), the four area weights, or a document saved before ENG-368 in the
+ * old seven-component shape — which names no area and so resolves to the
+ * defaults. `Number.isFinite` rather than `!= null`: a NaN reaching the total
+ * would sort unpredictably. Negative weights are clamped to 0.
+ */
+export function resolveWeights(custom: object | null | undefined): ScoreWeights {
+  if (!custom) return DEFAULT_WEIGHTS
+  const resolved = { ...DEFAULT_WEIGHTS }
+  const values = custom as Partial<Record<string, unknown>>
+  for (const area of SCORE_AREAS) {
+    const value = values[area]
+    if (typeof value === "number" && Number.isFinite(value)) resolved[area] = Math.max(0, value)
+  }
+  return resolved
+}
+
+/** Whether a stored `customWeights` document is the legacy seven-component
+ * shape — saved before ENG-368 and now ignored. The settings page says so. */
+export function isLegacyWeights(custom: object | null | undefined): boolean {
+  return custom != null && !SCORE_AREAS.some((area) => area in custom)
 }
 
 // --- constants of the construction ----------------------------------------
@@ -705,7 +664,7 @@ function weightedMean(entries: ReadonlyArray<{ weight: number; value: number | n
 /** The other-three-areas mean m that predicts initiatives (`m_of`). */
 function otherAreasMean(
   pct: { speaking: number; committee: number; voting: number | null },
-  weights: AreaWeights,
+  weights: ScoreWeights,
 ): number {
   return weightedMean([
     { weight: weights.speaking, value: pct.speaking },
@@ -715,7 +674,7 @@ function otherAreasMean(
 }
 
 export type FinaliseOptions = {
-  weights?: AreaWeights
+  weights?: ScoreWeights
   chairCredit?: number
   /** A period's frozen r_f and b, for its month rows. Absent: estimate them. */
   frozen?: Pick<ScoreParameters, "reliability" | "slope">
@@ -744,7 +703,7 @@ export function finaliseAreaScores(
   members: readonly ScoringMember[],
   options: FinaliseOptions = {},
 ): { scores: MemberScore[]; parameters: ScoreParameters } {
-  const weights = options.weights ?? DEFAULT_AREA_WEIGHTS
+  const weights = options.weights ?? DEFAULT_WEIGHTS
   const chairCredit = options.chairCredit ?? CHAIR_CREDIT
   const reference = members.filter((m) => m.inReference && m.inputs.months > 0)
   if (reference.length === 0) {
@@ -974,7 +933,7 @@ function assignRanks(scores: MemberScore[], ranked: ReadonlySet<string>): void {
  */
 export function reweight(
   areas: ReadonlyArray<{ area: string; percentile: number }>,
-  weights: AreaWeights,
+  weights: ScoreWeights,
 ): number {
   const entries = areas.map((a) => ({
     weight: (weights as Record<string, number>)[a.area] ?? 0,
