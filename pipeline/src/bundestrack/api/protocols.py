@@ -12,8 +12,9 @@ there is no browsable directory to enumerate (§5.2).
 
 **Coverage:** XML exists from WP18 (22.10.2013) onward; WP1–17 are PDF-only.
 
-The parser walks *direct children of `<rede>` in document order*, which is what
-makes the two attribution rules work:
+The parser walks *direct children in document order* — of each `<rede>`, and of
+each agenda item for the turns printed outside any `<rede>` (Fragestunde,
+ENG-362) — which is what makes the two attribution rules work:
 
 1. **Re-attribute on every `klasse="redner"` paragraph.** One `<rede>` can hold
    several distinct speakers — Zwischenfragen and Kurzinterventionen — so
@@ -38,6 +39,7 @@ from __future__ import annotations
 import logging
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
@@ -48,6 +50,7 @@ from bundestrack.models.speeches import (
     BallotBlock,
     BallotName,
     Protocol,
+    SegmentKind,
     Speaker,
     Speech,
 )
@@ -77,6 +80,50 @@ BALLOT_NAME = "AL_Namen"  # one MP
 BALLOT_VOTE_VALUES = {"Ja": Vote.YES, "Nein": Vote.NO, "Enthalten": Vote.ABSTAIN}
 
 _NUMBER = re.compile(r"(\d+)")
+
+#: The closing line of a *vorläufige* protocol (ENG-365), as printed on every
+#: provisional XML in WP19–21 (34 of 566 local files): "Der gesamte und damit
+#: endgültige Stenografische Bericht der 14. Sitzung wird am 1. Juli 2025
+#: veröffentlicht." It appears twice — as the last agenda item's `klasse="Ende"`
+#: paragraph and again in the annex — and WP19 spells it with a soft hyphen and
+#: without the space after the sitting number (`55.Sitzung wird am 16.Oktober`).
+PROVISIONAL_MARKER = re.compile(
+    r"gesamte\s+und\s+damit\s+endgültige\s+Stenografische\s+Bericht"
+    r".*?wird\s+am\s+(\d{1,2})\.\s*([A-Za-zÄäÖöÜü]+)\s*(\d{4})",
+    re.DOTALL,
+)
+
+#: German month names, for the date the provisional marker promises.
+GERMAN_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "januar",
+            "februar",
+            "märz",
+            "april",
+            "mai",
+            "juni",
+            "juli",
+            "august",
+            "september",
+            "oktober",
+            "november",
+            "dezember",
+        ),
+        start=1,
+    )
+}
+
+#: The agenda headings that mark question time, printed as the item's first few
+#: title paragraphs. A Fragestunde item is headed `<p klasse="T_fett">Fragestunde
+#: </p>` (or `T_NaS` / `T_ZP_NaS`) and prints its turns *outside* `<rede>`; a
+#: Regierungsbefragung is headed `Befragung der Bundesregierung` and prints them
+#: *inside* `<rede>` — 13 030 `<rede>` and 19 bare turns across its 152 WP19–21
+#: items, against 0 `<rede>` in the 151 Fragestunde items. 20/136 TOP 1 carries
+#: both headings, in that order.
+FRAGESTUNDE_HEADING = "Fragestunde"
+REGIERUNGSBEFRAGUNG_HEADING = "Befragung der Bundesregierung"
 
 
 def normalise_text(value: str | None) -> str:
@@ -137,6 +184,7 @@ class ProtocolClient(BundestagClient):
         sitzungnr = int(root.get("sitzung-nr") or 0)
         sitting_date = parse_german_date(root.get("sitzung-datum"))
 
+        provisional, final_expected = provisional_status(root)
         return Protocol(
             wahlperiode=wahlperiode,
             sitzungnr=sitzungnr,
@@ -144,6 +192,8 @@ class ProtocolClient(BundestagClient):
             start_time=root.get("sitzung-start-uhrzeit"),
             end_time=root.get("sitzung-ende-uhrzeit"),
             location=root.get("sitzung-ort"),
+            provisional=provisional,
+            final_expected=final_expected,
             speeches=ProtocolClient._parse_speeches(root, wahlperiode, sitzungnr, sitting_date),
             ballots=ProtocolClient._parse_ballots(root, wahlperiode, sitzungnr, sitting_date),
         )
@@ -152,62 +202,146 @@ class ProtocolClient(BundestagClient):
     def _parse_speeches(
         root: ET.Element, wahlperiode: int, sitzungnr: int, sitting_date: date | None
     ) -> list[Speech]:
-        """Extract one segment per speaker turn.
+        """Extract one segment per speaker turn, in document order.
 
-        `root.iter("rede")` rather than `.//tagesordnungspunkt/rede`: 17 of 112
-        speeches in 21/90 live under `<anlagen>` instead — *zu Protokoll gegebene
-        Reden*, submitted for the record and never delivered — and iterating the
-        agenda tree alone silently drops them (§5.2). They are tagged rather than
-        filtered, so whether they count stays the caller's decision.
+        Two places hold speaker turns, and both are walked:
+
+        1. **`<rede>` elements** — debate speeches, wherever they sit. 17 of 112
+           in 21/90 live under `<anlagen>` rather than the agenda tree: *zu
+           Protokoll gegebene Reden* and written statements under §31 GO-BT,
+           submitted for the record and never delivered (§5.2). They are tagged
+           `zu_protokoll` rather than filtered, so whether they count stays the
+           caller's decision.
+        2. **Turns directly under `<tagesordnungspunkt>` or `<sitzungsbeginn>`**,
+           outside any `<rede>` (ENG-362). Fragestunde is recorded this way: the
+           asking MP and the answering Parl. Staatssekretär alternate as bare
+           `<p klasse="redner">` paragraphs between the chair's `<name>` lines.
+           Walking `<rede>` alone dropped every one of them — 64 turns and 6 266
+           words in 21/85. The same two attribution rules apply, so the walk
+           is shared.
+
+        Every turn's `kind` is its agenda item's question-time heading when it
+        has one — `FRAGESTUNDE` or `REGIERUNGSBEFRAGUNG`, inside `<rede>` or
+        not — and otherwise `REDE` inside a `<rede>`, `OTHER` outside one.
+
+        `speech_index` counts across both in document order, so a sitting's
+        numbering changes the first time it is re-parsed with this — which is
+        why every ingest prunes the sitting to its new parse afterwards
+        (`ConvexLoader.prune_sitting_speeches`).
         """
         topics = _topic_by_rede(root)
-        written = {id(r) for r in root.findall(".//anlagen//rede")}
         speeches: list[Speech] = []
-        index = 0
+        visited: set[int] = set()
 
-        for rede in root.iter("rede"):
+        def walk(
+            children: Iterable[ET.Element],
+            *,
+            rede: ET.Element | None,
+            topic: str | None,
+            question_time: SegmentKind | None,
+            zu_protokoll: bool,
+        ) -> None:
             speaker: Speaker | None = None
             buffer: list[str] = []
+            # Question time is a property of the agenda item, not of the XML
+            # nesting: a Regierungsbefragung prints its turns inside `<rede>`,
+            # a Fragestunde outside one, and both are question time. Outside
+            # it, the structure decides.
+            kind = question_time or (SegmentKind.REDE if rede is not None else SegmentKind.OTHER)
 
-            def flush(speaker: Speaker | None, buffer: list[str], rede: ET.Element) -> None:
-                nonlocal index
+            def flush() -> None:
                 if speaker is None or not buffer:
                     return
                 speeches.append(
                     Speech(
-                        rede_id=rede.get("id"),
+                        rede_id=rede.get("id") if rede is not None else None,
                         speaker=speaker,
                         text=" ".join(buffer),
                         wahlperiode=wahlperiode,
                         sitzungnr=sitzungnr,
                         protocol_date=sitting_date,
-                        speech_index=index,
-                        topic=topics.get(id(rede)),
-                        zu_protokoll=id(rede) in written,
+                        speech_index=len(speeches),
+                        topic=topic,
+                        zu_protokoll=zu_protokoll,
+                        kind=kind,
                     )
                 )
-                index += 1
 
             # Direct children only, in document order — the ordering is the
             # attribution. `<kommentar>` (applause and heckling by *other*
             # people) and `<zitat>` are skipped by not matching any branch.
-            for child in rede:
-                if child.tag == "p" and child.get("klasse") == SPEAKER_PARAGRAPH_CLASS:
-                    flush(speaker, buffer, rede)
+            for child in children:
+                if child.tag == "rede":
+                    # Outside-`<rede>` text never carries across one: whoever
+                    # spoke before the element is not who speaks after it.
+                    visited.add(id(child))
+                    flush()
+                    buffer = []
+                    speaker = None
+                    walk(
+                        child,
+                        rede=child,
+                        topic=topics.get(id(child)),
+                        question_time=question_time,
+                        zu_protokoll=zu_protokoll,
+                    )
+                elif rede is None and (heading := _question_time_heading(child)) is not None:
+                    # An agenda item's heading, which precedes its turns. One
+                    # item can carry two: 20/136 TOP 1 is a Befragung (in
+                    # `<rede>`) and then, under a second heading, a Fragestunde
+                    # (outside it) — so the kind follows document order.
+                    flush()
+                    buffer = []
+                    question_time = heading
+                    kind = heading
+                elif child.tag == "p" and child.get("klasse") == SPEAKER_PARAGRAPH_CLASS:
+                    flush()
                     buffer = []
                     speaker = _parse_speaker(child)
                 elif child.tag == "name":
-                    # The chair, interrupting mid-speech. Everything after this
-                    # belongs to them, not to the speaker — see the module
-                    # docstring, finding 2. Clearing the speaker discards it.
-                    flush(speaker, buffer, rede)
+                    # The chair. Everything after this belongs to them, not to
+                    # the speaker — see the module docstring, finding 2.
+                    # Clearing the speaker discards it.
+                    flush()
                     buffer = []
                     speaker = None
                 elif child.tag == "p" and child.get("klasse") in SPEECH_PARAGRAPH_CLASSES:
                     text = normalise_text("".join(child.itertext()))
                     if text:
                         buffer.append(text)
-            flush(speaker, buffer, rede)
+            flush()
+
+        verlauf = root.find("sitzungsverlauf")
+        for block in verlauf if verlauf is not None else ():
+            if block.tag not in ("sitzungsbeginn", "tagesordnungspunkt"):
+                continue
+            walk(
+                block,
+                rede=None,
+                topic=normalise_text(block.get("top-id")) or None,
+                question_time=None,
+                zu_protokoll=False,
+            )
+
+        # Annex speeches last, as they are printed — and, as a safety net, any
+        # `<rede>` the agenda walk did not reach. Across 566 WP19–21 protocols
+        # every `<rede>` is a direct child of a `<tagesordnungspunkt>` or an
+        # `<anlagen-text>`, so the net catches nothing today; it is what keeps a
+        # format change from silently dropping speeches the old `root.iter`
+        # walk would have found. Annex text is never a bare turn (0 speaker
+        # paragraphs outside `<rede>` under `<anlagen>`), so only `<rede>` is
+        # walked there.
+        written = {id(r) for r in root.findall(".//anlagen//rede")}
+        for rede in root.iter("rede"):
+            if id(rede) in visited:
+                continue
+            walk(
+                rede,
+                rede=rede,
+                topic=topics.get(id(rede)),
+                question_time=None,
+                zu_protokoll=id(rede) in written,
+            )
 
         return speeches
 
@@ -274,6 +408,58 @@ class ProtocolClient(BundestagClient):
         if current:
             blocks.append(_finish_block(current, wahlperiode, sitzungnr, sitting_date))
         return blocks
+
+
+def provisional_status(root: ET.Element) -> tuple[bool, date | None]:
+    """Whether a protocol is the provisional version, and until when (ENG-365).
+
+    `(False, None)` for a final protocol; `(True, date)` for a provisional one,
+    with the date its closing line promises the final version for, or `(True,
+    None)` when that date cannot be read. Only `<p>` text is searched, and the
+    marker is the Bundestag's own boilerplate rather than prose a speaker
+    would say.
+    """
+    for paragraph in root.iter("p"):
+        # The soft hyphen (U+00AD) is not whitespace to `.split()`, and WP19
+        # prints one inside `­veröffentlicht`.
+        text = normalise_text("".join(paragraph.itertext()).replace("\xad", ""))
+        if "endgültige Stenografische Bericht" not in text:
+            continue
+        return True, _promised_date(text)
+    return False, None
+
+
+def _promised_date(text: str) -> date | None:
+    match = PROVISIONAL_MARKER.search(text)
+    if not match:
+        return None
+    day, month_name, year = match.groups()
+    month = GERMAN_MONTHS.get(month_name.casefold())
+    if month is None:
+        return None
+    try:
+        return date(int(year), month, int(day))
+    except ValueError:
+        return None
+
+
+def _question_time_heading(element: ET.Element) -> SegmentKind | None:
+    """The question-time kind an agenda heading opens, or None for any other element.
+
+    Read from the item's title paragraphs (`klasse` starting `T_`), not from
+    its prose: a debate *about* the Fragestunde rules mentions the word in a
+    longer title (`hier: Abschaffung der Fragestunde`) and is not one. Across
+    WP19–21 no such heading sits inside a `<rede>`, and only one follows a turn
+    in its item (20/136, see `_parse_speeches`).
+    """
+    if element.tag != "p" or not (element.get("klasse") or "").startswith("T_"):
+        return None
+    title = normalise_text("".join(element.itertext()))
+    if title == FRAGESTUNDE_HEADING:
+        return SegmentKind.FRAGESTUNDE
+    if title.startswith(REGIERUNGSBEFRAGUNG_HEADING):
+        return SegmentKind.REGIERUNGSBEFRAGUNG
+    return None
 
 
 def _parse_speaker(paragraph: ET.Element) -> Speaker | None:

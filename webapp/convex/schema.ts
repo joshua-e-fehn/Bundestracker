@@ -696,6 +696,35 @@ export const speechInput = {
   wordCount: v.union(v.null(), v.number()),
   /** Agenda context, e.g. `Tagesordnungspunkt 22`. */
   topic: v.union(v.null(), v.string()),
+  /**
+   * Written for the record, never delivered aloud: a *zu Protokoll gegebene
+   * Rede* or a §31 GO-BT statement on a vote, both printed under `<anlagen>`
+   * (ENG-364). Stored rather than dropped so a score can exclude them and a
+   * page can label them.
+   *
+   * Optional because rows ingested before ENG-364 lack it — a required field on
+   * this populated table would fail the deploy. Absent means "not yet
+   * re-ingested", not `false`; the pipeline sends it on every row it writes.
+   */
+  zuProtokoll: v.optional(v.boolean()),
+  /**
+   * What kind of turn this is (ENG-362). Question time is read from the agenda
+   * item, not the XML nesting: `fragestunde` (tabled oral questions, printed
+   * outside `<rede>`) and `regierungsbefragung` (Befragung der
+   * Bundesregierung, printed inside `<rede>`). Otherwise `rede` for a turn
+   * inside a `<rede>` element and `other` for one outside it. Optional for the
+   * same reason as `zuProtokoll`: absent means "not yet re-ingested", and such
+   * a row may be a Regierungsbefragung turn the old parser could not tell
+   * apart.
+   */
+  segmentKind: v.optional(
+    v.union(
+      v.literal("rede"),
+      v.literal("fragestunde"),
+      v.literal("regierungsbefragung"),
+      v.literal("other"),
+    ),
+  ),
 }
 
 export const questionInput = {

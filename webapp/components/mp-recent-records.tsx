@@ -3,6 +3,7 @@
 import { useQuery } from "convex/react"
 import { useLocale } from "@/components/providers/locale-provider"
 import { SourceCoverageNote } from "@/components/source-coverage-note"
+import { SpeechKindLabel } from "@/components/speech-kind-label"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { VoteResultBadge } from "@/components/vote-result-badge"
 import { api } from "@/convex/_generated/api"
@@ -131,6 +132,10 @@ function RecentSpeeches({
                     {t("mp.wordCount", { count: formatNumber(speech.wordCount, locale) })}
                   </span>
                 ) : null}
+                <SpeechKindLabel
+                  zuProtokoll={speech.zuProtokoll}
+                  segmentKind={speech.segmentKind}
+                />
                 <SourceLink href={protocolPdfUrl(speech.wahlperiode, speech.sitzungnr)}>
                   {t("mp.openProtocol")}
                 </SourceLink>
