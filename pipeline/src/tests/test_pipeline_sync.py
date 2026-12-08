@@ -1626,6 +1626,22 @@ def test_finalise_of_the_total_alone() -> None:
     assert loader.calls == [("recompute", None), ("finalise", None)]
 
 
+def test_finalise_posts_one_window() -> None:
+    """Phase 2 of the percentile score is one request per window (ENG-368)."""
+    import httpx
+
+    from tests.test_pipeline_load import recording_loader
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"scored": 630, "referenceSize": 572})
+
+    loader, seen = recording_loader(handler)
+
+    assert loader.finalise_scores(21, month="2026-11")["referenceSize"] == 572
+    assert seen[0].url.path.endswith("/api/pipeline/scores/finalise")
+    assert json.loads(seen[0].content) == {"wahlperiode": 21, "month": "2026-11"}
+
+
 def _score_period_script():
     """`scripts/score-period.py`, imported by path — its name has a hyphen."""
     import importlib.util

@@ -317,19 +317,6 @@ def test_the_stall_guard_survives_a_cursor_of_a_different_type() -> None:
     assert json.loads(seen[1].content)["cursor"] == "8"
 
 
-def test_finalise_posts_one_window() -> None:
-    """Phase 2 of the percentile score is one request per window (ENG-368)."""
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"scored": 630, "referenceSize": 572})
-
-    loader, seen = recording_loader(handler)
-
-    assert loader.finalise_scores(21, month="2026-11")["referenceSize"] == 572
-    assert seen[0].url.path.endswith("/api/pipeline/scores/finalise")
-    assert json.loads(seen[0].content) == {"wahlperiode": 21, "month": "2026-11"}
-
-
 # --- reporting ------------------------------------------------------------
 
 
