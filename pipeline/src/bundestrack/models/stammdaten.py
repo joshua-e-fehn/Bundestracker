@@ -17,7 +17,9 @@ Two structural traps this module exists to absorb:
 
 - **A committee chair is listed twice** — once as `Vorsitzender`, once as
   `Ordentliches Mitglied` (§6.3, reproduced here on Laschet and von Stetten).
-  Deduplicate on `(committee, start date)` or every chair counts as two seats.
+  Deduplicate on `(committee, start date)` or every chair counts as two seats,
+  and keep the *senior* listing or every chair is recorded as a plain member
+  (`COMMITTEE_ROLE_RANK`).
 - **Committee data covers the current Wahlperiode only.** WP1–20 carry
   `Fraktion/Gruppe` entries and nothing else, by design (§6.4). A committee
   metric is therefore computable for WP21 and no earlier period.
@@ -64,6 +66,46 @@ FULL_MEMBER_ROLES = frozenset(
         "Obfrau",
     }
 )
+
+#: Committee roles, most senior first — what `Mandate.committees` keeps when one
+#: seat is listed several times (§6.3). Both genders, spelled exactly as the
+#: dump spells them (`FKT_LANG`, measured on the 2026-04-29 dump: 27 chairs and
+#: 22 deputy chairs across WP21, every one also listed as a plain member).
+#:
+#: Explicit rather than alphabetical, which is what this used to be and is how
+#: `Ordentliches Mitglied` beat `Vorsitzender` for 48 of the 49 chair roles —
+#: `O` sorts before `S` and `V`, so the plain seat survived and the chair was
+#: thrown away (ENG-363). A role not listed here ranks below every listed one,
+#: then alphabetically, so the outcome stays deterministic for a value nobody
+#: has seen yet rather than depending on the order the XML happened to use.
+COMMITTEE_ROLE_RANK: dict[str, int] = {
+    "Vorsitzender": 0,
+    "Vorsitzende": 0,
+    "Stellvertretender Vorsitzender": 1,
+    "Stellvertretende Vorsitzende": 1,
+    "Obmann": 2,
+    "Obfrau": 2,
+    "Ordentliches Mitglied": 3,
+    "Stellvertretendes Mitglied": 4,
+}
+
+#: Where an unlisted role — or none at all — sorts: after every known one.
+UNRANKED_ROLE = len(set(COMMITTEE_ROLE_RANK.values()))
+
+#: Roles that chair a committee — the uniform chair credit ENG-368 needs. Kept
+#: beside the ranking so the two cannot disagree about spelling.
+CHAIR_ROLES = frozenset(role for role, rank in COMMITTEE_ROLE_RANK.items() if rank <= 1)
+
+
+def committee_role_rank(role: str | None) -> tuple[int, str]:
+    """Sort key putting the most senior committee role first (ENG-363).
+
+    The second element breaks ties between two unlisted roles by name, which
+    keeps the choice stable across re-ingests of the same dump.
+    """
+    if role is None:
+        return (UNRANKED_ROLE, "")
+    return (COMMITTEE_ROLE_RANK.get(role.strip(), UNRANKED_ROLE), role.strip())
 
 
 #: Middle initials trailing a forename — the `M. A.` of `Philip M. A.`.
@@ -225,6 +267,11 @@ class CommitteeMembership(BaseModel):
         return self.role is None or self.role in FULL_MEMBER_ROLES
 
     @property
+    def is_chair(self) -> bool:
+        """Chair or deputy chair of the committee (`CHAIR_ROLES`)."""
+        return self.role is not None and self.role.strip() in CHAIR_ROLES
+
+    @property
     def dedup_key(self) -> tuple[str, date | None]:
         """`(committee, start date)` — what stops a chair counting twice (§6.3)."""
         return (self.name, self.start_date)
@@ -256,15 +303,18 @@ class Mandate(BaseModel):
         return self.mandatsart == "Direktwahl"
 
     def committees(self) -> list[CommitteeMembership]:
-        """Committee seats, deduplicated so a chair counts once (§6.3)."""
+        """Committee seats, deduplicated so a chair counts once (§6.3).
+
+        The surviving entry is the **most senior** role listed for the seat —
+        a chair listed as both `Vorsitzender` and `Ordentliches Mitglied` stays
+        a chair (`COMMITTEE_ROLE_RANK`, ENG-363). The sort is total, so
+        re-ingesting the same dump keeps the same role every time.
+        """
         seen: set[tuple[str, date | None]] = set()
         result: list[CommitteeMembership] = []
-        # Sorted so the surviving entry is deterministic: a chair listed as both
-        # `Vorsitzender` and `Ordentliches Mitglied` should always keep the same
-        # one, or re-ingesting the same dump would rewrite the role each time.
         for membership in sorted(
             (i for i in self.institutions if i.is_committee),
-            key=lambda i: (i.name, i.role or ""),
+            key=lambda i: (i.name, i.start_date or date.min, committee_role_rank(i.role)),
         ):
             if membership.dedup_key in seen:
                 continue

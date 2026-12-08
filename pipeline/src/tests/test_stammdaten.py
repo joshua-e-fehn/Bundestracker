@@ -24,7 +24,9 @@ import pytest
 
 from bundestrack.api.stammdaten import StammdatenClient
 from bundestrack.models.stammdaten import (
+    CHAIR_ROLES,
     MP,
+    CommitteeMembership,
     Mandate,
     MPName,
     NameIndex,
@@ -137,6 +139,83 @@ def test_a_committee_chair_is_counted_once_not_twice(dump) -> None:
     assert len(raw) == 2, "the fixture keeps both listings"
     assert {i.role for i in raw} == {"Vorsitzender", "Ordentliches Mitglied"}
     assert len(mandate.committees()) == 1
+
+
+def test_the_surviving_listing_of_a_chair_is_the_chair_role(dump) -> None:
+    """ENG-363: the dedup used to keep whichever role sorted first, and
+    `Ordentliches Mitglied` sorts before `Vorsitzender` — so 48 of 49 chair
+    roles in the 2026-04-29 dump were stored as plain seats.
+    """
+    laschet = next(m for m in dump.mps if m.id == "11002718")
+    (seat,) = laschet.mandate_for(21).committees()
+
+    assert seat.role == "Vorsitzender"
+    assert seat.is_chair
+
+
+def _seat(role: str | None, *, name: str = "Haushaltsausschuss") -> CommitteeMembership:
+    return CommitteeMembership(
+        kind="Ausschuss", name=name, role=role, start_date=dt.date(2025, 5, 21)
+    )
+
+
+@pytest.mark.parametrize(
+    ("listed", "kept"),
+    [
+        # Both genders, spelled as `FKT_LANG` spells them in the real dump.
+        (["Ordentliches Mitglied", "Vorsitzender"], "Vorsitzender"),
+        (["Ordentliches Mitglied", "Vorsitzende"], "Vorsitzende"),
+        (
+            ["Ordentliches Mitglied", "Stellvertretender Vorsitzender"],
+            "Stellvertretender Vorsitzender",
+        ),
+        (["Ordentliches Mitglied", "Stellvertretende Vorsitzende"], "Stellvertretende Vorsitzende"),
+        # Three listings of one seat occur 5 times in WP21: chair beats Obmann.
+        (["Obmann", "Ordentliches Mitglied", "Vorsitzender"], "Vorsitzender"),
+        (
+            ["Obmann", "Ordentliches Mitglied", "Stellvertretender Vorsitzender"],
+            "Stellvertretender Vorsitzender",
+        ),
+        (["Obmann", "Ordentliches Mitglied"], "Obmann"),
+        (["Obfrau", "Ordentliches Mitglied"], "Obfrau"),
+        (["Ordentliches Mitglied", "Stellvertretendes Mitglied"], "Ordentliches Mitglied"),
+        # Seen once each in WP21: a chair also listed as a substitute.
+        (["Stellvertretendes Mitglied", "Vorsitzender"], "Vorsitzender"),
+        (
+            ["Stellvertretende Vorsitzende", "Stellvertretendes Mitglied"],
+            "Stellvertretende Vorsitzende",
+        ),
+    ],
+)
+def test_the_most_senior_role_survives_deduplication(listed: list[str], kept: str) -> None:
+    # Every input order, so the outcome cannot depend on the order of the XML.
+    for ordering in (listed, list(reversed(listed))):
+        mandate = Mandate(wahlperiode=21, institutions=[_seat(role) for role in ordering])
+        (seat,) = mandate.committees()
+        assert seat.role == kept
+
+
+def test_an_unknown_role_ranks_below_every_known_one() -> None:
+    mandate = Mandate(
+        wahlperiode=21,
+        institutions=[
+            _seat("Beratendes Mitglied (§ 57 Abs 2 GOBT)"),
+            _seat("Stellvertretendes Mitglied"),
+        ],
+    )
+    (seat,) = mandate.committees()
+    assert seat.role == "Stellvertretendes Mitglied"
+
+
+def test_chair_roles_are_the_chairs_and_deputies_of_both_genders() -> None:
+    assert {
+        "Vorsitzender",
+        "Vorsitzende",
+        "Stellvertretender Vorsitzender",
+        "Stellvertretende Vorsitzende",
+    } == CHAIR_ROLES
+    assert not _seat("Obfrau").is_chair
+    assert not _seat(None).is_chair
 
 
 def test_deduplication_is_deterministic(dump) -> None:
