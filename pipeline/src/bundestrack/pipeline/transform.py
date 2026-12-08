@@ -1071,7 +1071,40 @@ def speech_payloads(
 # --- activities -----------------------------------------------------------
 
 
-def activity_payload(aktivitaet: Aktivitaet, internal_id: str) -> Payload:
+#: The two chambers an activity can come from — the `f.zuordnung` it was
+#: fetched with. Mirrors the `chamber` union on `activities` in
+#: webapp/convex/schema.ts.
+CHAMBER_BT = "BT"
+CHAMBER_BR = "BR"
+
+#: The feed's `referenceType` for a Bundesrat activity. Its own value rather
+#: than `dipAktivitaet` so the feed can label it and must not score it — mirrors
+#: `BUNDESRAT_REFERENCE` in webapp/lib/taxonomy.ts.
+BUNDESRAT_REFERENCE = "dipAktivitaetBR"
+
+#: Prefixed to a Bundesrat event's title (`Bundesrat: Rede`), so the chamber is
+#: named wherever the title is shown.
+BUNDESRAT_TITLE_PREFIX = "Bundesrat: "
+
+
+def document_number(aktivitaet: Aktivitaet) -> str | None:
+    """The Drucksache an activity was published under, for co-signer counting.
+
+    `fundstelle.dokumentnummer` — `21/1234` — when the activity sits in a
+    Drucksache, and None otherwise. A Plenarprotokoll number is deliberately
+    dropped: every speaker in sitting 21/90 shares `21/90`, and treating that
+    as one co-signed document would hand each speech a 1/N share of the whole
+    sitting (ENG-368).
+    """
+    fundstelle = aktivitaet.fundstelle
+    if fundstelle is None or fundstelle.dokumentart != "Drucksache":
+        return None
+    return clean_text(fundstelle.dokumentnummer)
+
+
+def activity_payload(
+    aktivitaet: Aktivitaet, internal_id: str, *, chamber: str = CHAMBER_BT
+) -> Payload:
     """One `/aktivitaet` record → the `activities` row.
 
     The cheapest join in the corpus and the most important to keep complete:
@@ -1086,6 +1119,11 @@ def activity_payload(aktivitaet: Aktivitaet, internal_id: str) -> Payload:
 
     `titel` is the **person's name**, not a description of the action, so the
     description comes from the referenced Vorgang.
+
+    `chamber` is always sent, `BT` included: a row re-read by the full
+    activity re-sync then states its chamber rather than relying on the
+    "absent means BT" default. `signerCount` is never sent — Convex derives it
+    across batches (`refreshSignerCounts` in webapp/convex/activities.ts).
     """
     return {
         "dipAktivitaetId": aktivitaet.id,
@@ -1095,11 +1133,13 @@ def activity_payload(aktivitaet: Aktivitaet, internal_id: str) -> Payload:
         "date": aktivitaet.datum.isoformat(),
         "wahlperiode": aktivitaet.wahlperiode,
         "description": _activity_description(aktivitaet),
+        "chamber": chamber,
+        "documentNumber": document_number(aktivitaet),
     }
 
 
 def activity_payloads(
-    aktivitaeten: Iterable[Aktivitaet], resolver: MPResolver
+    aktivitaeten: Iterable[Aktivitaet], resolver: MPResolver, *, chamber: str = CHAMBER_BT
 ) -> Iterator[Payload]:
     """Every activity whose MP resolves, in order.
 
@@ -1112,7 +1152,7 @@ def activity_payloads(
         internal = resolver.from_dip_person_id(aktivitaet.person_id)
         if internal is None:
             continue
-        yield activity_payload(aktivitaet, internal)
+        yield activity_payload(aktivitaet, internal, chamber=chamber)
 
 
 def _first_vorgang_id(aktivitaet: Aktivitaet) -> str | None:
@@ -1705,7 +1745,7 @@ def event_type_for(aktivitaetsart: str) -> str:
 
 
 def activity_event_payloads(
-    aktivitaeten: Iterable[Aktivitaet], resolver: MPResolver
+    aktivitaeten: Iterable[Aktivitaet], resolver: MPResolver, *, chamber: str = CHAMBER_BT
 ) -> Iterator[Payload]:
     """Feed entries derived from the activity backbone.
 
@@ -1713,22 +1753,32 @@ def activity_event_payloads(
     makes re-deriving the feed an upsert rather than a second copy — an event
     with a null `referenceId` cannot be de-duplicated and a re-run appends it
     (webapp/convex/activityEvents.ts).
+
+    A Bundesrat activity is filed as the `activity` catch-all under
+    `BUNDESRAT_REFERENCE`, never as `speech`: a `Rede` there is not Bundestag
+    speaking, and the feed's "speeches" filter and per-event score both read
+    the event type (ENG-366).
     """
+    bundesrat = chamber == CHAMBER_BR
     for aktivitaet in aktivitaeten:
         internal = resolver.from_dip_person_id(aktivitaet.person_id)
         if internal is None:
             continue
+        kind = clean_text(aktivitaet.aktivitaetsart) or aktivitaet.aktivitaetsart
         yield {
             "mpInternalId": internal,
-            "eventType": event_type_for(aktivitaet.aktivitaetsart),
+            "eventType": "activity" if bundesrat else event_type_for(aktivitaet.aktivitaetsart),
             "date": aktivitaet.datum.isoformat(),
             # The activity kind is the headline; the document title is the
             # detail. `aktivitaet.titel` is the MP's name and is used for
-            # neither (§3.5).
-            "title": clean_text(aktivitaet.aktivitaetsart) or aktivitaet.aktivitaetsart,
+            # neither (§3.5). A Bundesrat headline names the chamber: DIP calls
+            # the speech `Rede`, exactly as it calls a Bundestag one, and not
+            # every surface showing the title (home preview, search reasons,
+            # MP timeline) reads `referenceType` to add a label of its own.
+            "title": f"{BUNDESRAT_TITLE_PREFIX}{kind}" if bundesrat else kind,
             "description": _activity_description(aktivitaet),
             "referenceId": aktivitaet.id,
-            "referenceType": "dipAktivitaet",
+            "referenceType": BUNDESRAT_REFERENCE if bundesrat else "dipAktivitaet",
             "wahlperiode": aktivitaet.wahlperiode,
         }
 

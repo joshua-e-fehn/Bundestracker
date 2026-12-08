@@ -77,8 +77,15 @@ from bundestrack.models.enrichment import MPProfileLink, normalise_printed_name
 from bundestrack.models.speeches import Protocol
 from bundestrack.models.votes import VoteSheet, VoteSheetLink
 from bundestrack.pipeline import transform
+from bundestrack.pipeline.government_offices import merge_offices, stammdaten_age_days
 from bundestrack.pipeline.join import MPResolver
-from bundestrack.pipeline.load import BatchResult, ConvexAuthError, ConvexError, ConvexLoader
+from bundestrack.pipeline.load import (
+    MAX_BATCH,
+    BatchResult,
+    ConvexAuthError,
+    ConvexError,
+    ConvexLoader,
+)
 from bundestrack.pipeline.state import (
     CONTACT_TTL,
     STREAM_ACTIVITIES,
@@ -132,7 +139,33 @@ EXPLANATION_DRIFT_THRESHOLD = 2000
 #:
 #: `documented-outcomes` (ENG-371) is the unscored read model's bookkeeping: it
 #: fails while a refused side write has left a gap only the backfill can fill.
-OPTIONAL_STAGES = frozenset({"enrichment", "seating", "documented-outcomes"})
+OPTIONAL_STAGES = frozenset(
+    {
+        "enrichment",
+        "seating",
+        "bundesrat-activities",
+        "government-offices",
+        "documented-outcomes",
+    }
+)
+
+#: Bundesrat `/aktivitaet` (`f.zuordnung=BR`, ENG-366): its own watermark,
+#: because it is its own query and the Bundestag stream's mark says nothing
+#: about how far this one got. A plain string key in `SyncState.watermarks`
+#: like the streams in `pipeline.state`.
+STREAM_BUNDESRAT = "bundesrat-activities"
+
+#: The `f.zuordnung` value for the Bundesrat. `DIPClient` defaults every
+#: stream to `BT` with `setdefault`, so passing this explicitly is all it
+#: takes — and only `load_bundesrat_activities` does (§5.1 explains why the
+#: rest of the pipeline must not mix Bundesrat documents in).
+ZUORDNUNG_BR = "BR"
+
+#: How old a Stammdaten dump may be before the roster stage warns (ENG-367).
+#: The 2026-04-29 dump was seven months stale by December and missed 14
+#: government office changes; eight weeks is two sitting-week cycles past any
+#: routine refresh the Bundestag makes.
+STAMMDATEN_MAX_AGE_DAYS = 56
 
 #: `RunReport.outcome` values.
 OUTCOME_SUCCESS = "success"
@@ -306,6 +339,9 @@ class Pipeline:
         )
         #: Built by `load_roster`; every other stage needs it.
         self.resolver: MPResolver | None = None
+        #: The dump's `<VERSION>`, recorded by `load_roster` for the office
+        #: stage's `source` column.
+        self.stammdaten_version: str | None = None
         #: `dipVorgangId` → `{internal id: role}`, accumulated by the activity
         #: stage and posted by the motion stage — sponsorships are known before
         #: the motions they attach to are written.
@@ -390,6 +426,21 @@ class Pipeline:
                     "New Stammdaten — the votes stage re-walks every ballot of the period"
                 )
         self.state.stammdaten_version = dump.version
+        self.stammdaten_version = dump.version
+        age = stammdaten_age_days(dump.version, self.started_at.date())
+        if age is not None and age > STAMMDATEN_MAX_AGE_DAYS:
+            # A warning, not a failure: the dump is the only roster there is,
+            # and a stale one is still right about almost everyone. But it is
+            # wrong about exactly the people whose offices change — the
+            # override file (pipeline/government_offices.json) is what
+            # covers that, and this is the prompt to check it is current.
+            note = (
+                f"⚠ Stammdaten dump is {age} days old (version {dump.version}); older than "
+                f"{STAMMDATEN_MAX_AGE_DAYS} days. Office holders and mandate changes since then "
+                "come only from pipeline/government_offices.json — check it is current"
+            )
+            logger.warning(note)
+            stage.notes.append(note)
 
         resolver = MPResolver(dump, self.wahlperiode, quarantine=self.state.quarantine)
         self.resolver = resolver
@@ -702,6 +753,50 @@ class Pipeline:
             return
         stage.result = self.loader.upsert_committees(payloads)
 
+    # -- stage 4a: government offices -------------------------------------
+
+    def load_government_offices(self, report: RunReport) -> None:
+        """Stammdaten offices merged with the override file → `governmentOffices`.
+
+        ENG-367. The whole period is posted in one request and *replaces* what
+        is stored, so a correction in the override file removes the stale row
+        rather than living beside it. An empty list is not posted: it would
+        say "nobody holds office", which for a period with no data is not what
+        the sources say.
+
+        ⚠ WP19/WP20 government offices are a documented gap: Stammdaten has no
+        `Ministerium` entries before the current period, and DIP `/person`
+        roles carry no dates. Only the Präsidium is covered there, from the
+        override file.
+        """
+        stage = report.stage("government-offices")
+        offices, merge = merge_offices(
+            self._require_resolver(), self.wahlperiode, version=self.stammdaten_version
+        )
+        stage.notes.append(merge.summary())
+        if merge.skipped_not_on_roster:
+            stage.notes.append(
+                "Override entries naming no roster MP: " + ", ".join(merge.skipped_not_on_roster)
+            )
+        if not offices:
+            stage.notes.append(f"No offices known for WP{self.wahlperiode} — nothing posted")
+            return
+        if len(offices) > MAX_BATCH:
+            # The route replaces the period whole, so a second chunk would
+            # delete the first. A period has a few dozen offices; this is a
+            # malformed list, not a large one.
+            raise ConvexError(
+                f"{len(offices)} offices for WP{self.wahlperiode} exceed one request "
+                f"({MAX_BATCH}); the route replaces a period whole and cannot be chunked"
+            )
+        result = BatchResult("government offices")
+        result.record(
+            self.loader.post(
+                "government-offices", {"wahlperiode": self.wahlperiode, "offices": offices}
+            )
+        )
+        stage.result = result
+
     # -- stage 4b: committee referrals -------------------------------------
 
     def load_committee_referrals(self, report: RunReport, *, since: str | None) -> None:
@@ -934,6 +1029,52 @@ class Pipeline:
             seen,
             ceiling=self.started_at,
         )
+
+    def load_bundesrat_activities(self, report: RunReport, *, since: str | None) -> None:
+        """DIP `/aktivitaet?f.zuordnung=BR` → Bundesrat rows in `activities`.
+
+        ENG-366. Kept only where the speaker resolves to a Bundestag MP — in
+        WP21, 87 of 926 records, for 35 MPs, all federal office holders
+        speaking for the government. Stored with `chamber: "BR"` and fed to
+        the timeline as `activity` events under `BUNDESRAT_REFERENCE`, so
+        neither the score nor the "speeches" filter reads them as Bundestag
+        speaking.
+
+        Deliberately *not* folded into `load_activities`: a separate query
+        with its own watermark (`STREAM_BUNDESRAT`), and none of the
+        Bundestag-only derivations — questions, sponsorships, §31
+        declarations — apply to Bundesrat records.
+        """
+        stage = report.stage("bundesrat-activities")
+        since = self._window(STREAM_BUNDESRAT, since)
+        resolver = self._require_resolver()
+        result = BatchResult("Bundesrat activities")
+        events = BatchResult("feed events")
+        seen: list[datetime] = []
+        received = 0
+        stream = self.dip.iter_aktivitaeten(
+            self.wahlperiode, updated_since=since, **{"f.zuordnung": ZUORDNUNG_BR}
+        )
+        for batch in _batched(stream, STREAM_BATCH):
+            received += len(batch)
+            seen.extend(a.aktualisiert for a in batch)
+            payloads = list(
+                transform.activity_payloads(batch, resolver, chamber=transform.CHAMBER_BR)
+            )
+            if payloads:
+                result.merge(self.loader.upsert_activities(payloads))
+            event_payloads = list(
+                transform.activity_event_payloads(batch, resolver, chamber=transform.CHAMBER_BR)
+            )
+            if event_payloads:
+                events.merge(self.loader.add_activity_events(event_payloads))
+        stage.result = result
+        stage.notes.append(
+            f"{received} Bundesrat records, {result.written} by Bundestag members "
+            "(the rest are Länder members and are not stored)"
+        )
+        stage.notes.append(str(events))
+        self.state.advance(self.wahlperiode, STREAM_BUNDESRAT, seen, ceiling=self.started_at)
 
     def _collect_sponsorships(self, batch: Sequence[Aktivitaet], resolver: MPResolver) -> None:
         """Fold a batch of activities into the pending sponsorship map.
@@ -1880,6 +2021,120 @@ def run_backfill(
     return report
 
 
+def resync_activities(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Re-read a period's whole activity stream, Bundestag and Bundesrat.
+
+    The migration for ENG-366/368: rows ingested before this change carry no
+    `chamber` and no `documentNumber`, and the daily sync only re-reads what
+    DIP has amended, so most of them would never gain one. This walks the
+    full window (watermarks ignored, as a backfill does) for the two activity
+    streams only — roster and DIP crosswalk first, because the activity join
+    needs them — and leaves motions, speeches and votes alone.
+
+    Every write is an upsert on `dipAktivitaetId`, so it is safe to re-run and
+    safe to interrupt. WP21 is ~900 DIP pages: hours, sequentially, by design
+    (§2.6). Follow it with `bundestrack backfill-signers --wp N`.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run, full=True)
+    report = RunReport(wahlperiode, "resync-activities")
+    try:
+        run.full = True
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is None or not run.resolver.roster():
+            logger.error("No roster for WP%d — nothing to re-sync", wahlperiode)
+            return report
+        _guard(report, "dip-persons", lambda: run.link_dip_persons(report))
+        _guard(report, "activities", lambda: run.load_activities(report, since=None))
+        _guard(
+            report,
+            "bundesrat-activities",
+            lambda: run.load_bundesrat_activities(report, since=None),
+        )
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
+def refresh_government_offices(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    pipeline: Pipeline | None = None,
+) -> RunReport:
+    """Rebuild one period's `governmentOffices` without a full sync.
+
+    What an operator runs after editing the override file, and what populates
+    WP19/WP20 (Präsidium only — see `load_government_offices`). Needs only the
+    Stammdaten download; DIP is not touched.
+    """
+    owned = pipeline is None
+    run = pipeline or Pipeline(wahlperiode, settings=settings, dry_run=dry_run)
+    report = RunReport(wahlperiode, "offices")
+    try:
+        _guard(report, "roster", lambda: run.load_roster(report))
+        if run.resolver is not None and run.resolver.roster():
+            _guard(report, "government-offices", lambda: run.load_government_offices(report))
+    finally:
+        _finish(run, report, owned=owned)
+    return report
+
+
+def backfill_signer_counts(
+    wahlperiode: int,
+    *,
+    settings: Settings | None = None,
+    dry_run: bool = False,
+    loader: ConvexLoader | None = None,
+    page_size: int = 500,
+    max_pages: int = 2_000,
+) -> int:
+    """Recount `activities.signerCount` over a stored period (ENG-368).
+
+    Pages `POST activities/backfill-signers` by the cursor it returns; each
+    page schedules the recount of the documents on it in Convex's own
+    transactions, so this returns documents *scheduled*, not rows patched.
+    Idempotent. Run after `resync_activities`, which is what gives rows
+    ingested before ENG-368 their `documentNumber`.
+    """
+    resolved = settings or get_settings()
+    owned = loader is None
+    client = loader or ConvexLoader(
+        resolved.require_convex_http_url(), resolved.pipeline_api_key, dry_run=dry_run
+    )
+    try:
+        documents = 0
+        cursor: str | None = None
+        for _ in range(max_pages):
+            response = client.post(
+                "activities/backfill-signers",
+                {"wahlperiode": wahlperiode, "cursor": cursor, "numItems": page_size},
+            )
+            documents += int(response.get("documents", 0))
+            if client.dry_run or response.get("isDone"):
+                return documents
+            next_cursor = response.get("continueCursor")
+            if not next_cursor or next_cursor == cursor:
+                return documents
+            cursor = str(next_cursor)
+        logger.warning(
+            "Signer-count backfill stopped at the %d-page limit — WP%d is incomplete",
+            max_pages,
+            wahlperiode,
+        )
+        return documents
+    finally:
+        if owned:
+            client.close()
+
+
 def months_in(start: date | None, end: date | None) -> list[str]:
     """Every `YYYY-MM` from `start` to `end` inclusive.
 
@@ -2340,11 +2595,15 @@ def _run_stages(run: Pipeline, report: RunReport, *, since: str | None, incremen
     # read. Both re-post the roster, so neither can blank what the other wrote.
     _guard(report, "enrichment", lambda: run.load_enrichment(report, full=not incremental))
     _guard(report, "committees", lambda: run.load_committees(report))
+    _guard(report, "government-offices", lambda: run.load_government_offices(report))
     # Beside the committee seats rather than after the motions, because it is
     # the other half of the committee picture — and deliberately *not* folded
     # into that stage: a referral names no member, so it is a different claim.
     _guard(report, "committee-referrals", lambda: run.load_committee_referrals(report, since=since))
     _guard(report, "activities", lambda: run.load_activities(report, since=since))
+    _guard(
+        report, "bundesrat-activities", lambda: run.load_bundesrat_activities(report, since=since)
+    )
     _guard(report, "motions", lambda: run.load_motions(report, since=since))
     # After the three stages its writes ride on, so a refusal in any of them
     # is reported by this run rather than the next.

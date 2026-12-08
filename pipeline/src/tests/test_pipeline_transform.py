@@ -444,7 +444,8 @@ def test_committee_dates_are_day_level_and_open_ended(resolver) -> None:
 
     assert laschet["startDate"] == "2025-05-21"
     assert laschet["endDate"] is None
-    assert laschet["role"] == "Ordentliches Mitglied"
+    # The chair listing, not the plain-seat one beside it (ENG-363).
+    assert laschet["role"] == "Vorsitzender"
 
 
 def test_an_older_period_has_no_committee_data_at_all(dump) -> None:

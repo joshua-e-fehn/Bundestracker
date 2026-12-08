@@ -372,6 +372,73 @@ def _period_months(electoral_period: int) -> list[str]:
     return pipeline.months_in(*dump.wahlperiode_window(electoral_period))
 
 
+_WP_OPTION = click.option(
+    "--wp",
+    "electoral_period",
+    type=int,
+    default=CURRENT_ELECTORAL_PERIOD,
+    show_default=True,
+    metavar="N",
+    help="Wahlperiode to act on.",
+)
+
+
+@cli.command("resync-activities")
+@_WP_OPTION
+@click.pass_context
+def resync_activities(ctx: click.Context, electoral_period: int) -> None:
+    """Re-read a period's whole activity stream (Bundestag and Bundesrat).
+
+    Gives rows ingested before ENG-366/368 their `chamber` and `documentNumber`.
+    Upserts only; hours for WP21, sequentially. Follow with `backfill-signers`.
+    """
+    _run(
+        ctx,
+        "resync-activities",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.resync_activities(electoral_period, **kwargs),
+    )
+
+
+@cli.command("backfill-signers")
+@_WP_OPTION
+@click.pass_context
+def backfill_signers(ctx: click.Context, electoral_period: int) -> None:
+    """Recount co-signers (`activities.signerCount`) for a stored period.
+
+    Reads Convex only. Run after `resync-activities`; idempotent.
+    """
+    settings = ctx.obj["settings"]
+    dry_run = ctx.obj["dry_run"]
+    try:
+        if not dry_run:
+            settings.require_convex_http_url()
+            settings.require_pipeline_api_key()
+    except ConfigError as error:
+        raise click.ClickException(str(error)) from error
+    documents = pipeline.backfill_signer_counts(
+        electoral_period, settings=settings, dry_run=dry_run
+    )
+    click.echo(f"WP{electoral_period}: scheduled the signer recount of {documents} documents.")
+
+
+@cli.command()
+@_WP_OPTION
+@click.pass_context
+def offices(ctx: click.Context, electoral_period: int) -> None:
+    """Rebuild a period's government offices and Präsidium.
+
+    Stammdaten merged with bundestrack/pipeline/government_offices.json; run after
+    editing that file. Touches no DIP endpoint.
+    """
+    _run(
+        ctx,
+        "offices",
+        electoral_period=electoral_period,
+        run=lambda **kwargs: pipeline.refresh_government_offices(electoral_period, **kwargs),
+    )
+
+
 @cli.command()
 @click.pass_context
 def status(ctx: click.Context) -> None:

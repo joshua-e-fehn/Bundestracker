@@ -187,7 +187,12 @@ export function ActivityFeed({ wahlperiode }: { wahlperiode: number }) {
       groups.map((group) => ({
         group,
         score: scoreGroup(
-          { eventType: group.eventType, title: group.title, count: group.actors.length },
+          {
+            eventType: group.eventType,
+            title: group.title,
+            referenceType: group.referenceType,
+            count: group.actors.length,
+          },
           weights,
         ),
       })),

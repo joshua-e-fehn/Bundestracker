@@ -426,8 +426,14 @@ def test_the_daily_sync_writes_the_read_model_from_walks_it_already_makes() -> N
     pipeline, loader = build(dip=dip)
     sync(WP, pipeline=pipeline)
 
-    # No extra DIP walk: one of each, as before this feature.
-    walked = [name for name, _ in dip.calls if name != "person"]
+    # No extra DIP walk: one of each, as before this feature. The Bundesrat
+    # stage's `/aktivitaet?f.zuordnung=BR` (ENG-366) is its own query, not one
+    # this feature added, so it is set aside.
+    walked = [
+        name
+        for name, filters in dip.calls
+        if name != "person" and filters.get("f.zuordnung") != "BR"
+    ]
     assert sorted(walked) == ["aktivitaet", "vorgang", "vorgangsposition"]
 
     events = [e for p in loader.posted("dossier-events") for e in p["events"]]

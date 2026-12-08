@@ -79,6 +79,7 @@ const UNSCORABLE_REASON_KEYS: Record<UnscorableReason, TranslationKey> = {
   perWord: "feed.score.reason.perWord",
   standing: "feed.score.reason.standing",
   unrecognised: "feed.score.reason.unrecognised",
+  bundesrat: "feed.score.reason.bundesrat",
 }
 
 /**
